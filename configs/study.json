@@ -1,0 +1,70 @@
+{
+  "seed": 42,
+  "tests": {
+    "1001": [
+      438,
+      18
+    ],
+    "1002": [
+      435,
+      16
+    ],
+    "0701": [
+      7039,
+      72
+    ],
+    "0702": [
+      7043,
+      56
+    ],
+    "0901_ago": [
+      6737,
+      42
+    ],
+    "0901_anta": [
+      6753,
+      25
+    ],
+    "0902_ago": [
+      6724,
+      86
+    ],
+    "0902_anta": [
+      6760,
+      21
+    ],
+    "0904_ago": [
+      6772,
+      10
+    ],
+    "0904_anta": [
+      6770,
+      10
+    ],
+    "0905_ago": [
+      6766,
+      11
+    ],
+    "0905_anta": [
+      6768,
+      9
+    ],
+    "0907": [
+      6756,
+      26
+    ]
+  },
+  "exclude": [
+    "cas",
+    "structure"
+  ],
+  "design": "independent",
+  "normalization": "robust_only",
+  "block": 64,
+  "population": 100,
+  "generations": 1000,
+  "crossover": 0.8,
+  "mutation": 0.2,
+  "representative_weights": [10, 2, 1],
+  "response_scale": "raw_for_log_cv"
+}
