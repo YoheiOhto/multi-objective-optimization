@@ -3,6 +3,7 @@
 [Journal of Cheminformatics, DOI 10.1186/s13321-026-01370-8](https://doi.org/10.1186/s13321-026-01370-8)
 
 ## Review status
+See [Supporting Information implementation](docs/reproducibility.md) for future S2–S5 analyses. Rebuild old lookup inputs before use. Run python verify_si.py for synthetic checks.
 
 The [public baseline 81dee04f](https://github.com/mizuno-group/multi-objective-optimization/tree/81dee04fb8581b4401553483c2b58d3d297dc9ff) preserves the earlier code and data. Its identity as the actual publication run is unconfirmed. The 1,030 historical results in that baseline are separate from this fork. No result files are changed here. No search, training, inference, statistical analysis or figure generation has been repeated on study data. Reproduction of the published results with these changes remains unverified.
 

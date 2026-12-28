@@ -4,9 +4,9 @@ Negative historical TPSA values and ambiguous field order motivate fresh descrip
 
 Rows 44 and 50 in 0702 retain lower bounds. Row 49 retains the archived original. The public screening export has no reference value and no accepted response there. PC10 and PC50 at 0902_ago row 78 are blank in screening mode. Reference values and separate calls require the local evidence file. Records requiring endpoint or material confirmation are withheld from numeric use. Two 1001 pool records sharing CAS and structure with experts have conflicting labels. Neither label is inferred. The historical 0907 implementation combines ER alpha agonist and antagonist only.
 
-Fitness is assigned before selection. Selected and evaluated populations are recorded separately. Figure 4 input uses one representative. Scatter input requires matching run, assay, generation, position and membership. Repeated memberships retain separate occurrences. Undefined binary AUROC is missing. ROC uses probabilities. MSE and RMSE have distinct fields.
+Fitness is assigned before selection. Selected and evaluated populations are recorded separately. Figure 4 input uses one representative. Scatter input requires matching run, assay, generation, position and membership. Repeated memberships retain separate occurrences. Undefined binary AUROC is missing. S5 ROC uses continuous regression scores without clipping. MSE and RMSE have distinct fields.
 
-Neither the alternate ranking implementation nor scaling options establish the exact historical S4 procedure. No statement about changed or unchanged conclusions follows from these checks.
+The S4 weighted sum replaces rank aggregation. Historical selection remains unverified. No statement about changed or unchanged conclusions follows from these checks.
 
 ## Outcomes and local review
 

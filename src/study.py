@@ -3,11 +3,11 @@ import hashlib,math,random,json,itertools
 import numpy as np
 from deap import base,tools
 from scipy.special import gammaln
-from scipy.stats import rankdata
+
 from .core import check,save,digest
 
 class Fitness(base.Fitness):
-    weights=(-10.,2.,1.)
+    weights=(-1.,1.,1.)
 
 class Panel(tuple):
     def __new__(cls,values):
@@ -27,11 +27,18 @@ def fitness(panel,matrices,binary):
         check(np.isin(v,[0,1]).all(),'binary')
         k=v.sum()
         f=gammaln(n+1)-gammaln(k+1)-gammaln(n-k+1)-n*math.log(2)
-    else: f=np.std(v)
+    else:
+        check(np.all(v>0),'log CV requires positive raw toxicity')
+        logs=np.log(v)
+        mean=float(logs.mean())
+        check(abs(mean)>1e-12,'undefined log CV near zero mean')
+        f=float(logs.std(ddof=0))/mean
     return float(s[ids[a],ids[b]].sum()),float(d[ids[a],ids[b]].sum()),float(f)
 
 def front(pop):
-    return tools.sortNondominated(pop,len(pop),first_front_only=True)[0]
+    final=tools.ParetoFront()
+    final.update(pop)
+    return list(final)
 
 def fingerprint(obj):
     return hashlib.sha256(json.dumps(obj,sort_keys=True,allow_nan=False,separators=(',',':')).encode()).hexdigest()
@@ -62,7 +69,9 @@ def search(matrices,n,k,binary,cfg,out):
                 u,v=rng.sample(parents,2)
                 child=list(u)
                 if rng.random()<cfg['crossover']:
-                    child=rng.sample(sorted(set(u)|set(v)),k)
+                    left,right=sorted(set(u)-set(v)),sorted(set(v)-set(u))
+                    count=rng.randint(1,len(left))
+                    child=sorted((set(u)-set(rng.sample(left,count)))|set(rng.sample(right,count)))
                 if rng.random()<cfg['mutation']:
                     child[rng.randrange(k)]=rng.choice(sorted(set(range(n))-set(child)))
             p=Panel(child)
@@ -90,7 +99,8 @@ def search(matrices,n,k,binary,cfg,out):
 def representative(panels,weights):
     check(weights is not None and len(weights)==3 and np.asarray(weights).shape==(3,) and np.isfinite(weights).all() and min(weights)>=0 and sum(weights)>0,'author weights required')
     x=np.array([p.fitness.values for p in panels])*[-1,1,1]
-    scores=rankdata(x,axis=0,method='average')@weights
+    check(len(x)>0 and np.isfinite(x).all(),'invalid panel scores')
+    scores=x@weights
     return sorted(zip(scores,panels),key=lambda z:(-z[0],tuple(z[1])))
 
 def paired(distances,scores,count,seed):
@@ -134,7 +144,7 @@ def partition(rows,ids,design):
     check(not any(r['ga'] and r['split']!='candidate' for r in rows),'invalid training role')
     return train,selected
 
-def evaluate(model,rows,run,out,binary):
+def evaluate(model,rows,run,out,binary,*,regression_scores=False):
     check(len({r['id'] for r in rows})==len(rows),'duplicate evaluation IDs')
     check(run,'missing run')
     if not rows or any(r['value']=='' for r in rows):
@@ -144,8 +154,11 @@ def evaluate(model,rows,run,out,binary):
     check(np.isfinite(y).all(),'nonfinite response')
     if binary:
         check(np.isin(y,[0,1]).all(),'labels')
-        p=np.asarray(model.predict_proba(x))[:,list(model.classes_).index(1)]
-        check(((0<=p)&(p<=1)).all(),'probability')
+        if regression_scores:
+            p=np.asarray(model.predict(x))  # continuous scores, never clip for AUROC
+        else:
+            p=np.asarray(model.predict_proba(x))[:,list(model.classes_).index(1)]
+            check(((0<=p)&(p<=1)).all(),'probability')
     else: p=np.asarray(model.predict(x))
     check(p.shape==y.shape and np.isfinite(p).all(),'predictions')
     out.mkdir(parents=True,exist_ok=False)

@@ -6,6 +6,7 @@ import numpy as np
 from .core import check, save, read, digest
 from .workflow import load_inputs
 from .study import partition,evaluate,fitness
+from .si import SPACE
 from .analysis import raw_ice,raw_toxcast
 
 def sources(path,test,output,include=None):
@@ -77,10 +78,14 @@ def optuna_search(folder,ids,space,scoring,direction,folds,trials,seed,output,mo
     splits=folds_for(train,y,folds,scoring)
     check(direction=='maximize','sklearn scorers are higher-is-better; use neg_* for losses')
     check(all(k not in ('random_state','n_jobs') and v[0] in ('float','int','categorical') for k,v in space.items()),'invalid space')
-    factory=model_factory or (XGBClassifier if train[0]['binary'] else XGBRegressor)
+    from .si import SPACE,OBJECTIVE
+    if model_factory is None:
+        check(space==SPACE and scoring=='neg_mean_squared_error','use the S5 space and negative MSE')
+    factory=model_factory or XGBRegressor
     check(direction in ('minimize','maximize') and trials>0 and space,'search design')
     def objective(trial):
         opts={k:getattr(trial,'suggest_'+kind)(k,*args) for k,(kind,args) in space.items()}
+        if model_factory is None: opts['objective']=OBJECTIVE
         model=factory(**opts,random_state=seed,n_jobs=1)
         values=cross_val_score(model,x,y,cv=splits,scoring=scoring,error_score='raise',n_jobs=1)
         check(np.isfinite(values).all(),'invalid fold')
@@ -88,10 +93,13 @@ def optuna_search(folder,ids,space,scoring,direction,folds,trials,seed,output,mo
     study=optuna.create_study(direction=direction,sampler=optuna.samplers.TPESampler(seed=seed))
     study.optimize(objective,n_trials=trials,n_jobs=1)
     with Path(output).open('x') as f:
-        json.dump(dict(run=Path(output).stem,seed=seed,folds=folds,scoring=scoring,direction=direction,space=space,
+        json.dump(dict(input=digest(Path(folder)/'manifest.tsv'),objective=OBJECTIVE if model_factory is None else 'mock',
+             run=Path(output).stem,seed=seed,folds=folds,scoring=scoring,direction=direction,space=space,
              train_ids=[r['id'] for r in train],evaluation_ids=list(ids),best=study.best_params,
              trials=[dict(number=t.number,value=t.value,params=t.params) for t in study.trials]),f,allow_nan=False)
-    return study.best_params
+    if model_factory is not None: return study.best_params
+    return dict(best=study.best_params,input=digest(Path(folder)/'manifest.tsv'),
+                objective=OBJECTIVE,evaluation_ids=list(ids))
 
 def evaluate_generations(folder,history,test,run,params,out,factory=None):
     from .analysis import generations
@@ -99,15 +107,21 @@ def evaluate_generations(folder,history,test,run,params,out,factory=None):
     cfg,rows,_,_=load_inputs(folder)
     check(cfg['design']=='complement','independent holdout cannot score search members')
     binary=rows[0]['binary']
-    model=factory or (XGBClassifier if binary else XGBRegressor)
+    model=factory or XGBRegressor
     out.mkdir(exist_ok=False,parents=True)
     def measure(ids,identity):
         train,target=partition(rows,ids,cfg['design'])
         x,y=make_arrays(train)
         if binary and len(set(y))!=2:return dict(score=None,reason='training_single_class')
-        current=model(**dict(params,random_state=cfg['seed']))
+        if factory is None:
+            from .si import options_for
+            record=optuna_search(folder,ids,SPACE,'neg_mean_squared_error','maximize',
+                                 params['folds'],params['trials'],cfg['seed'],out/(identity+'.tuning.json'))
+            current=model(**options_for(record,ids,folder,cfg['seed']))
+        else:
+            current=model(**dict(params,random_state=cfg['seed']))
         current.fit(x,y)
-        metrics=evaluate(current,target,identity,out/identity,binary)
+        metrics=evaluate(current,target,identity,out/identity,binary,regression_scores=factory is None)
         return dict(score=metrics['auc' if binary else 'mse'],reason=metrics.get('reason',''))
     generations(folder,history,test,run,measure,out/'scores.jsonl',with_identity=True)
 

@@ -59,11 +59,12 @@
     "structure"
   ],
   "design": "independent",
-  "normalization": "candidate_max",
+  "normalization": "robust_only",
   "block": 64,
   "population": 100,
   "generations": 1000,
-  "crossover": 0.5,
+  "crossover": 0.8,
   "mutation": 0.2,
-  "representative_weights": null
+  "representative_weights": [10, 2, 1],
+  "response_scale": "raw_for_log_cv"
 }

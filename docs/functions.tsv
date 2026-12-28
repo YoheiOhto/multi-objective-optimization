@@ -5,8 +5,8 @@ notebook	revised_function	test_status	change_or_limit
 3_preprocess_for_lookup	matrices,panel_scores	synthetic	Common candidate scale; approved design required
 4_preprocess_for_tox_prediction	evaluation_split,training_arrays	synthetic	Explicit test IDs or complement
 0_dataset_unbalance	source_balance,counts	synthetic	Provide local CSV or TSV; no TDC download
-1_GA	run_search,choose,representative_line,panel_image	synthetic	NSGA-II and archive; S4 weighting not certified
+1_GA	run_search,choose,representative_line,panel_image	synthetic	NSGA-II and archive; S4 signed sum after selection
 2_UMAP	project,embedding_table	synthetic projection	Fingerprint Jaccard; historical coordinates not reproduced
 3_random_generation	random_panels,score_comparisons	synthetic	Seeded unique samples
 4_use_each_gen_for_eval	evaluate_history,contrast,density,analyze	mock evaluation	Occurrence pairing, scatter, KDE, effect size, Welch and Mann-Whitney; no historical figure layout
-5_tox_prediction	evaluate_selection,optimize_trials,plot_points	mock Optuna	Caller-defined search space; grouped inner CV; S5 unverified
+5_tox_prediction	evaluate_selection,optimize_trials,plot_points	mock Optuna	S5 squared error and seven bounds, grouped inner CV

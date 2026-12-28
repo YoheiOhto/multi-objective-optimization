@@ -12,7 +12,7 @@ def records(folder,test):
     for r in read(folder/'data_validation_test_and_HTS'/test/'all_data.tsv'):
         yield r
 
-def matrices(folder,test,out,*,design,normalization,held_out,method_approved,candidate_mode='standard'):
+def matrices(folder,test,out,*,design,normalization='robust_only',held_out,method_approved,candidate_mode='standard'):
     """Opt-in only. Never infer a test split from the current input order."""
     check(method_approved is True,'method approval required')
     cfg=config()

@@ -33,12 +33,19 @@ def load_inputs(folder):
     check(set(cfg.get('held_out',[r['id'] for r in rows if r['split']=='test']))=={r['id'] for r in rows if r['split']=='test'},'holdout mismatch')
     pool=[r for r in rows if r['ga']]
     check(len({r['compound_id'] for r in pool})==len(pool),'duplicate GA structural unit')
+    check(cfg.get('response_scale')=='raw_for_log_cv','rebuild pre-SI lookup')
+    raw=np.array([float(r['value'] or 'nan') for r in expected])
+    check(np.array_equal(y,raw,equal_nan=True),'lookup response scale mismatch')
     return cfg,rows,index,(*m,y)
 
 def future_search(folder,out,k,run_id=None):
     cfg,rows,index,matrices=load_inputs(folder)
     check(cfg.get('method_approved') is True,'explicit method settings required')
     check(len({r['compound_id'] for r in rows if r['ga']})==sum(r['ga'] for r in rows),'structure')
+    test=rows[0]['test']
+    check(k==cfg['tests'][test][1],'S2 requires original panel size')
+    check((cfg['population'],cfg['generations'],cfg['crossover'],cfg['mutation'])==(100,1000,.8,.2),'S2 configuration')
+    check(cfg['normalization']=='robust_only' and cfg['representative_weights']==[10,2,1],'S3/S4 configuration')
     from .study import bind
     bind(cfg,Path(folder),index,rows[0]['test'],run_id or Path(out).name)
     panels=search(matrices,sum(r['ga'] for r in rows),k,rows[0]['binary'],cfg,out)
@@ -62,12 +69,13 @@ def future_evaluation(folder,ids,run,out,params):
     if binary and len(set(y))!=2:
         return dict(status='unavailable',reason='training_single_class',value=None)
     out.mkdir(parents=True,exist_ok=False)
-    options=dict(params,random_state=cfg['seed'])
+    from .si import options_for
+    options=options_for(params,ids,folder,cfg['seed'])
     save(out/'assignment.tsv',[dict(id=r['id'],role=role) for role,group in [('train',train),('eval',test)] for r in group])
-    model=(xgb.XGBClassifier if binary else xgb.XGBRegressor)(**options)
+    model=xgb.XGBRegressor(**options)
     model.fit(np.array([list(map(int,r['morgan'])) for r in train],dtype=np.uint8),y)
     model.save_model(out/'model.json')
-    result=evaluate(model,test,run,out/'evaluation',binary)
+    result=evaluate(model,test,run,out/'evaluation',binary,regression_scores=True)
     (out/'summary.json').write_text(json.dumps(dict(result=result,params=options,run=run,input=digest(Path(folder)/'manifest.tsv')),allow_nan=False))
     return result
 

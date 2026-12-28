@@ -123,7 +123,8 @@ def lookup(rows, out, cfg):
     z,center,scale=robust(x)
     y=np.array([float(r['value']) if r['value']!='' else np.nan for r in order])
     yc,ys=0,1
-    if not pool[0]['binary']: y,yc,ys=robust(y)
+    if not pool[0]['binary']:
+        check(cfg.get('response_scale')=='raw_for_log_cv' and np.all(y[:n]>0),'positive raw toxicity required')
     idx=[dict(position=i,id=r['id'],compound_id=r['compound_id'],split=r['split'],
               response='' if np.isnan(y[i]) else y[i],flags=r['flags']) for i,r in enumerate(order)]
     save(out/'index.tsv',idx)
