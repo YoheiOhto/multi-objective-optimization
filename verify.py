@@ -144,6 +144,11 @@ def verify(path):
     from src.analysis import statistics
     active=next(read(table_path))
     assert accepted_value(active)==0
+    from src.prep import public_rows
+    from src.audit import annotate
+    overlap=annotate(t,public_rows([mock[0],dict(mock[0],role='expert',id=t+'/expert/1')],cfg))
+    assert overlap[0]['split']=='excluded_expert' and overlap[0]['original']=='0'
+    assert overlap[0]['severity']=='' and accepted_value(overlap[0]) is None
     for mutation in [dict(original='1'),dict(severity='1'),dict(status='B',severity='1'),
                      dict(corrected_value='1'),dict(eligible='0'),dict(flags='conflict_canonical'),
                      dict(original='',severity='0')]:

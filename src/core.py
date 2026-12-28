@@ -96,6 +96,7 @@ def prepare(rows, cfg):
             r['split']='expert'
         elif ('cas' in cfg['exclude'] and r['cas_expert']) or ('structure' in cfg['exclude'] and r['canonical_expert']):
             r['split']='excluded_expert'
+            r['value']=''
         elif r['flags']:
             r['split']='hold'
         elif cfg['design']=='independent' and r['canonical'] in held:

@@ -78,7 +78,7 @@ def annotate(test,rows,review_table=None):
         r.update(status=status,primary_reason=primary,observations='|'.join(reasons),
                  quantitative_ready=int(pool and not blocked),panel_member=int(not pool),
                  source_certified=0,source_table_checked=int(bool(review)))
-        if not pool:
+        if not pool or blocked:
             r['severity']=''
         check(status!='F','unexplained exclusion '+r['measurement_id'])
     return rows

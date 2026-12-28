@@ -20,3 +20,5 @@ demo	1	74-82-8	100	>			lower_bound	synthetic-table-row-1
 ```
 
 Use the CAS from the archived validation table. Obtain the cited reports through DATA_AVAILABILITY.md. Review targets in src.prep.TARGETS cover 0701 rows 64 (value) and 69 (sample), 0702 rows 43 (material), 44 and 50 (bounds), 49 (sample and conditions), and 0902_ago row 78 (PC10 vs PC50). Source leads are not bundled. ICE uses the Data sheet and header names. Acute Oral Toxicity V1.0 lacks a separate route field. Any conflicting route, material or study evidence must be held. Database concordance is not primary-study verification. The historical ER alpha proxy for 0907 remains subject to author review.
+
+Even an expert overlap with exactly the same outcome must retain only original. The previously populated severity on such excluded pool records is cleared. A legitimate zero remains in original and is distinct from missingness.
