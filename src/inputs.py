@@ -1,13 +1,14 @@
 """Read validated exports without relying on private intermediate tables."""
 from .core import ROOT,read,check,build,save,digest
-from .prep import verify,record,reviews
+from .prep import verify,record
 import json
 
 def config():
     return json.loads((ROOT/'configs/study.json').read_text())
 
 def records(folder,test):
-    verify(folder,test,config()['tests'][test])
+    tests=config()['tests']
+    verify(folder,test,tests[test],tests)
     for r in read(folder/'data_validation_test_and_HTS'/test/'all_data.tsv'):
         yield r
 
@@ -21,7 +22,6 @@ def matrices(folder,test,out,*,design,normalization,held_out,method_approved,can
     check(bool(held)==(design=='independent'),'test membership')
     rows=[]
     from .usage import permissions
-    review=reviews()
     data=list(records(folder,test))
     from .usage import units
     extra=[u for u in units(data,include_concordant=True) if u['alternative']] if candidate_mode=='concordant' else []
@@ -29,7 +29,8 @@ def matrices(folder,test,out,*,design,normalization,held_out,method_approved,can
     absorbed={mid for u in extra for mid in u['measurement_ids']}
     for a in data:
         if a['measurement_id'] in absorbed: continue
-        r=record(test,a['role'],int(a['old_row']),[a['old_cas'],a['original'],a['CanonicalSmiles']],review)
+        r=record(test,a['role'],int(a['old_row']),[a['old_cas'],a['original'],a['CanonicalSmiles']],{})
+        r['operator']=a['operator']
         check(r['id']==a['measurement_id'],'identifier')
         r['old_test']=r['id'] in held
         if r['old_test']: check(a['eligible']=='1','ineligible test')
@@ -74,5 +75,5 @@ def paired_table(distances,scores,count,seed,path):
     check(valid and count>0,'no valid points')
     import random
     chosen=random.Random(seed).sample(valid,count) if len(valid)>count else valid
-    save(path,chosen)
+    save(path,[dict(r,members=json.dumps(r['members'])) for r in chosen])
     return dict(input_rows=len(rows),missing=len(rows)-len(valid),selected=len(chosen),seed=seed,sha256=digest(path))

@@ -67,7 +67,63 @@ def public_rows(rows,cfg):
             fingerprint_overlap=int(x['morgan_expert']),split=x['split']))
     return result
 
-def verify(base,t,sizes,read=read):
+def check_manifest(base,tests,expected=None):
+    """Recompute the canonical inventory. Never follow paths from a manifest."""
+    check(base.is_dir() and not base.is_symlink(),'invalid export root')
+    check((base/'manifest.tsv').is_file(),'Legacy or incomplete export. Regenerate from authorized inputs.')
+    files={'counts.tsv'}
+    for test in tests:
+        files.update({
+            f'data/processed/{test}/cas_sev_use.tsv',
+            f'data/processed/{test}/validation_pubchem.tsv',
+            f'data_validation_test_and_HTS/{test}/all_data.tsv',
+            f'data_validation_test_and_HTS/{test}/validation_data.tsv'})
+    dirs={str(parent) for file in files for parent in Path(file).parents if str(parent)!='.'}
+    actual=set()
+    for p in base.rglob('*'):
+        name=p.relative_to(base).as_posix()
+        check(not p.is_symlink(),'symlink in export')
+        if p.is_dir():
+            check(name in dirs,'unexpected directory: '+name)
+        else:
+            check(p.is_file(),'invalid entry: '+name)
+            actual.add(name)
+    check(actual==files|{'manifest.tsv'},'missing or extra files; regenerate legacy exports')
+    manifest=base/'manifest.tsv'
+    if expected is not None:
+        check(digest(manifest)==expected,'untrusted manifest digest')
+    body='file\tsha256\n'+''.join(f'{p}\t{digest(base/p)}\n' for p in sorted(files))
+    check(manifest.read_bytes()==body.encode(),'manifest format or SHA-256 mismatch')
+    counts=list(read(base/'counts.tsv'))
+    check(len(counts)==len(tests),'count inventory')
+    for rec,(t,(n,m)) in zip(counts,tests.items()):
+        check(set(rec)=={'test','original_pool','expert','eligible','excluded_or_held'}
+              and rec['test']==t and rec['original_pool']==str(n) and rec['expert']==str(m)
+              and 0<=int(rec['eligible'])<=n
+              and rec['excluded_or_held']==str(n-int(rec['eligible'])),'count mismatch')
+    return {r['test']:int(r['eligible']) for r in counts}
+
+def verify(base,t,sizes,tests=None):
+    if tests is None:
+        configured=json.loads((ROOT/'configs/study.json').read_text())['tests']
+        tests=configured if configured.get(t)==sizes else {t:sizes}
+    counts=check_manifest(base,tests)
+    n=_verify_views(base,t,sizes)
+    check(counts[t]==n,'eligible count mismatch')
+    return n
+
+def verify_export(base,tests,expected=None):
+    counts=check_manifest(base,tests,expected)
+    for t,sizes in tests.items():
+        check(_verify_views(base,t,sizes)==counts[t],'eligible count mismatch: '+t)
+    if tests==json.loads((ROOT/'configs/study.json').read_text())['tests']:
+        from .release import audit
+        evidence=any(r.get('source_count') not in (None,'','0')
+                     for t in tests for r in read(base/'data_validation_test_and_HTS'/t/'validation_data.tsv'))
+        audit(base,evidence)
+    return counts
+
+def _verify_views(base,t,sizes):
     folder=base/'data/processed'/t
     public=base/'data_validation_test_and_HTS'/t
     rows=list(read(public/'all_data.tsv'))
@@ -83,7 +139,8 @@ def verify(base,t,sizes,read=read):
     structures={r['canonical'] for r in experts}
     for i,r in enumerate(rows):
         role,num=('pool',i+1) if i<len(pool) else ('expert',i-len(pool)+1)
-        check(r['measurement_id']==f'{t}/{role}/{num}' and r['role']==role,'identity')
+        check(r['measurement_id']==f'{t}/{role}/{num}' and r['role']==role and r['old_row']==str(num)
+              and r['old_cas'].strip()==r['CAS'],'identity')
         check(r['eligible'] in ['0','1'] and not r['xlogp'],'schema')
         if r['canonical']:
             d=chemistry(r['CanonicalSmiles'])
@@ -100,7 +157,7 @@ def verify(base,t,sizes,read=read):
             check(r['panel_member']=='1' and (r['quantitative_ready']=='1')==ready and bool(r['severity'])==ready,'expert evidence')
             if ready: check(r['severity']==r['original'] and r['operator']=='=' and int(r['source_count'])>0,'expert source')
         if r['eligible']=='1':
-            check(role=='pool' and r['severity'] and not r['flags'] and r['CAS'] not in cas and
+            check(role=='pool' and r['severity']==r['original'] and r['severity'] and not r['flags'] and r['CAS'] not in cas and
                   r['canonical'] not in structures and r['canonical'] not in keys and r['CAS'] not in used_cas,'overlap')
             keys.add(r['canonical'])
             used_cas.add(r['CAS'])
@@ -122,11 +179,11 @@ def convert(base,out,tests,evidence=None):
     cfg=json.loads((ROOT/'configs/study.json').read_text())
     out.mkdir(exist_ok=False,parents=True)
     summary=[]
-    review=reviews()
+    review=reviews() if evidence is not None else {}
     if evidence is not None: check(len(review)==7,"review.tsv required for evidence mode")
     for t,sizes in tests.items():
         from .audit import annotate
-        rows=annotate(t,public_rows(snapshot(base,t,sizes,review),cfg))
+        rows=annotate(t,public_rows(snapshot(base,t,sizes,review),cfg),review)
         if t=='1001':
             conflicts=[r for r in rows if r['role']=='pool' and r['CAS'] in ('79-06-1','59-05-2')]
             check(len(conflicts)==2 and all(r['split']=='excluded_expert' and not r['severity'] for r in conflicts),'1001 overlap')
@@ -141,13 +198,15 @@ def convert(base,out,tests,evidence=None):
                           ('data_validation_test_and_HTS/'+t+'/all_data',rows),
                           ('data_validation_test_and_HTS/'+t+'/validation_data',expert)]:
             save(out/(name+'.tsv'),view)
-        n=verify(out,t,sizes)
+        n=_verify_views(out,t,sizes)
         summary.append(dict(test=t,original_pool=len(pool),expert=len(expert),eligible=n,excluded_or_held=len(pool)-n))
     if full:
         from .release import audit
         audit(out,evidence is not None)
-    save(out/'manifest.tsv',[dict(file=str(p.relative_to(out)),sha256=digest(p)) for p in sorted(out.rglob('*.tsv'))])
     save(out/'counts.tsv',summary)
+    save(out/'manifest.tsv',[dict(file=p.relative_to(out).as_posix(),sha256=digest(p))
+        for p in sorted(out.rglob('*.tsv'),key=lambda x:x.relative_to(out).as_posix())])
+    check_manifest(out,tests)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -155,12 +214,16 @@ def main():
     parser.add_argument('directory',type=Path)
     parser.add_argument('--baseline',type=Path)
     parser.add_argument('--evidence',type=Path)
+    parser.add_argument('--manifest-sha256',help='trusted digest from conversion, verify only')
     a=parser.parse_args()
     tests=json.loads((ROOT/'configs/study.json').read_text())['tests']
     if a.action=='convert':
         if a.baseline is None: parser.error('provide --baseline with the unmodified public input tree')
+        if a.manifest_sha256: parser.error('--manifest-sha256 is for verification')
         convert(a.baseline,a.directory,tests,a.evidence)
     else:
-        for t,sizes in tests.items(): print(t,verify(a.directory,t,sizes))
+        for t,n in verify_export(a.directory,tests,a.manifest_sha256).items(): print(t,n)
+
+    print('manifest SHA-256',digest(a.directory/'manifest.tsv'))
 
 if __name__=='__main__': main()

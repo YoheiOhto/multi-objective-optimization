@@ -8,3 +8,5 @@ The comparison base is [81dee04f](https://github.com/mizuno-group/multi-objectiv
 - Reworked eleven notebooks as opt-in workflows. See docs/functions.tsv for incompatible changes, partial functions and optional dependencies. These notebooks do not reproduce the publication's exact study protocol.
 
 - Published only conversion controls and input inventory under configs/repair. The 52 corrected tables are generated locally. Added separate standard and concordant selection modes. Existing result and archival input files are unchanged.
+
+- Require exact converted file inventories including counts.tsv, recompute SHA-256 and support independent manifest pinning. Earlier exports need fresh conversion. Bind new generation histories to the originating lookup and reject unavailable endpoints before fitting. No real experiments were repeated.

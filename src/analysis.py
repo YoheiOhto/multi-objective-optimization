@@ -61,6 +61,10 @@ def generations(folder,history,test,run,evaluator,output):
     _,rows,index,_=load_inputs(folder)
     check(all(r['test']==test for r in rows),'assay mismatch')
     source=digest(history)
+    checkpoint=json.loads(Path(history).with_name('checkpoint.json').read_text())
+    check(checkpoint['history_sha256']==source,'history checksum')
+    check(checkpoint['config'].get('lookup_sha256')==digest(Path(folder)/'manifest.tsv'),
+          'history requires its original verified lookup; use future_search')
     with open(history) as f, Path(output).open('x') as dest:
         for g,line in enumerate(f):
             block=json.loads(line)
@@ -95,7 +99,7 @@ def statistics(points,method,duplicates):
     valid=[r for r in points if r['score'] is not None]
     check(len(valid)>=2 and all(math.isfinite(float(r[k])) for r in valid for k in ['score','distance']),'values')
     if duplicates=='reject':
-        check(len({tuple(sorted(r['members'])) for r in valid})==len(valid),'repeated membership')
+        check(len({tuple(sorted(json.loads(r['members']) if isinstance(r['members'],str) else r['members'])) for r in valid})==len(valid),'repeated membership')
     func={'spearman':stats.spearmanr,'pearson':stats.pearsonr}[method]
     return func([r['distance'] for r in valid],[r['score'] for r in valid])
 

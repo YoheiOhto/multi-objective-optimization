@@ -35,6 +35,7 @@ def labels(path,column):
 def scores(folder,ids):
     cfg,rows,index,matrices=load_inputs(folder)
     positions={x['id']:int(x['position']) for x in index}
+    check(all(i in positions for i in ids),'Unavailable structure or descriptor. Check specimen identity and docs/release.md.')
     members=[positions[i] for i in ids]
     check(len(members)==len(set(members))>1,'members')
     check(len({index[i]['compound_id'] for i in members})==len(ids),'structure')
@@ -45,7 +46,7 @@ def scores(folder,ids):
     return fitness(members,matrices,rows[0]['binary'])
 
 def make_arrays(rows):
-    check(rows and all(r['value']!='' for r in rows),'held labels')
+    check(rows and all(r['value']!='' for r in rows),'Unavailable labels. See DATA_AVAILABILITY.md.')
     return (np.array([list(map(int,r['morgan'])) for r in rows],dtype=np.uint8),
             np.array([float(r['value']) for r in rows]))
 

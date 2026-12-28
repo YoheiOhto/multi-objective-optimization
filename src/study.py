@@ -36,6 +36,7 @@ def front(pop):
 def search(matrices,n,k,binary,cfg,out):
     size=cfg['population']
     check(1<k<n and 2<=size<=math.comb(n,k) and n<=len(matrices[2]),'population')
+    check(np.isfinite(matrices[2][:n]).all(),'Unavailable candidate responses. See DATA_AVAILABILITY.md.')
     out.mkdir(parents=True,exist_ok=False)
     rng=random.Random(cfg['seed'])
     archive=tools.ParetoFront()
@@ -95,7 +96,7 @@ def paired(distances,scores,count,seed):
 
 def partition(rows,ids,design):
     selected=[r for r in rows if r['id'] in ids]
-    check(len(selected)==len(ids)>0 and all(r['value']!='' for r in selected),'selection')
+    check(len(selected)==len(ids)>0 and all(r['value']!='' for r in selected),'Unavailable selection or held response. See DATA_AVAILABILITY.md.')
     if design=='independent':
         check(all(r['split']=='test' for r in selected),'not held out')
     else:
@@ -112,6 +113,7 @@ def evaluate(model,rows,run,out,binary):
         return dict(status='unavailable',reason='missing_endpoint',auc=None,accuracy=None,f1=None,mse=None,rmse=None)
     x=np.array([list(map(int,r['morgan'])) for r in rows],dtype=np.uint8)
     y=np.array([float(r['value']) for r in rows])
+    check(np.isfinite(y).all(),'nonfinite response')
     if binary:
         check(np.isin(y,[0,1]).all(),'labels')
         p=np.asarray(model.predict_proba(x))[:,list(model.classes_).index(1)]

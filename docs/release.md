@@ -37,3 +37,28 @@ These are expected counts from the internal review. source_verified includes a m
 |Measurement IDs, compound IDs, conflict, eligibility and unit files|Generate locally. Full linked exports remain C pending source review.|
 
 The raw CAS field is kept in old_cas. Strip surrounding whitespace and validate format and check digit. Never infer a date-converted CAS or remove leading zeros. Canonicalization preserves specified stereochemistry and disconnected fragments. A matching fingerprint alone cannot exclude a candidate. Recompute Crippen MolLogP and TPSA from structure, reject negative regenerated TPSA and keep archived columns separately. The baseline-only workflow stores bounds as operators and holds all expert outcomes. It does not reconstruct the original source annotations. See DATA_AVAILABILITY.md for the evidence files. Run conversion only into new paths. Failed conversions must not be used. Validate the 52 views and compare counts and file hashes locally before use.
+
+## Integrity and compatibility
+
+Conversion writes counts.tsv before manifest.tsv. The manifest covers the four views for each of 13 assays and counts.tsv. Keep the printed manifest SHA-256 in a separate trusted record. To verify against that record, run:
+
+```sh
+python -m src.prep verify converted --manifest-sha256 "$TRUSTED_SHA256"
+```
+
+Without a separately trusted value the manifest checks consistency only. It cannot authenticate a coordinated rewrite of files and hashes. The verifier expects the exact generated file set and order, including LF endings. Keep notes and notebook checkpoints outside this directory. Earlier exports including those from 9cd498e omit counts.tsv from the inventory. Preserve them as historical exports and convert again to a new destination. Do not update their hashes in place.
+
+## What the baseline screen permits
+
+|Operation|Behavior with no expert outcomes|
+|---|---|
+|GA candidate input|Standard and concordant units use eligible pool outcomes only. Search needs explicit approved settings.|
+|Structure and property scores|Use assessment with the declared scope before calling scores. A complete panel request is unavailable if any member is ineligible. Explicit structural subsets must report missing IDs.|
+|Toxicity diversity|Pool panels require finite eligible outcomes. The third component returned by scores is None when an expert response is missing. The three-objective fitness function rejects it.|
+|Expert comparison|Only the eligible structural and property components can be compared. No overall rank, toxicity comparison, model fit or ROC based on missing expert labels.|
+|Generation evaluation|Only matched candidate histories in complement mode. Supply the checkpoint from future_search and the exact lookup used for that run. Independent-test settings cannot evaluate search members.|
+|Plot inputs|Join by occurrence and membership. Missing scores require a reason. A paired plot with no valid observations is rejected. Never plot a missing endpoint as a numeric baseline.|
+
+For expert endpoints follow DATA_AVAILABILITY.md. Obtain the matching ICE workbooks or archived ToxCast release, local validation tables and a checked seven-row source review. Verify identity, assay, dose units, censoring and endpoint definition before enabling evidence mode. Database linkage alone does not establish primary-study verification. Do not edit eligibility flags by hand.
+
+The public screen writes an empty representative column to match the evidence schema. An empty source_count means that no external record search was performed. A numeric zero means that a search returned no matching records. Older screening exports omitted representative and wrote a placeholder zero. They are not evidence of a failed source match.

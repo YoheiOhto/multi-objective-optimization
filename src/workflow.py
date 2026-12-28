@@ -7,8 +7,16 @@ from .study import search,partition,evaluate,paired,figure4_plan,representative
 
 def load_inputs(folder):
     folder=Path(folder)
-    for item in read(folder/'manifest.tsv'):
-        check(digest(folder/item['file'])==item['sha256'],'changed input')
+    expected_files={'processed/master.tsv','validation/validation.tsv','candidates/pool.tsv',
+                    'data_validation_test_and_HTS/all_data.tsv','data_validation_test_and_HTS/validation_data.tsv',
+                    'splits/roles.tsv','lookup/index.tsv','lookup/parameters.json','lookup/distance.npy',
+                    'lookup/similarity.npy','settings.json'}
+    inventory=list(read(folder/'manifest.tsv'))
+    check(len(inventory)==len(expected_files) and {r['file'] for r in inventory}==expected_files,'invalid lookup manifest')
+    for item in inventory:
+        path=folder/item['file']
+        check(path.resolve().is_relative_to(folder.resolve()) and path.is_file()
+              and digest(path)==item['sha256'],'changed lookup input')
     cfg=json.loads((folder/'settings.json').read_text())
     rows=list(read(folder/'processed/master.tsv'))
     for r in rows:
@@ -30,6 +38,7 @@ def future_search(folder,out,k):
     cfg,rows,index,matrices=load_inputs(folder)
     check(cfg.get('method_approved') is True,'explicit method settings required')
     check(len({r['compound_id'] for r in rows if r['ga']})==sum(r['ga'] for r in rows),'structure')
+    cfg['lookup_sha256']=digest(Path(folder)/'manifest.tsv')
     panels=search(matrices,sum(r['ga'] for r in rows),k,rows[0]['binary'],cfg,out)
     save(out/'ids.tsv',index)
     if cfg['representative_weights'] is not None:
@@ -47,7 +56,8 @@ def future_evaluation(folder,ids,run,out,params):
     train,test=partition(rows,ids,cfg['design'])
     binary=test[0]['binary']
     y=np.array([float(r['value']) for r in train])
-    check(not binary or len(set(y))==2,'training classes')
+    if binary and len(set(y))!=2:
+        return dict(status='unavailable',reason='training_single_class',value=None)
     out.mkdir(parents=True,exist_ok=False)
     options=dict(params,random_state=cfg['seed'])
     save(out/'assignment.tsv',[dict(id=r['id'],role=role) for role,group in [('train',train),('eval',test)] for r in group])

@@ -54,6 +54,7 @@ def verify(path):
     a.fitness.values=(0,2,1)
     b.fitness.values=(1,1,0)
     assert front([b,a])==[a]
+    cfg['lookup_sha256']=digest(path/'demo/manifest.tsv')
     fronts=[search(m,len(train),2,True,cfg,path/name) for name in ['a','b']]
     assert digest(path/'a/history.jsonl')==digest(path/'b/history.jsonl')
     figure4_plan(representative(fronts[0],[1,1,1]),[r['id'] for r in train],path/'a/checkpoint.json',path/'figure_input.tsv')
@@ -96,6 +97,55 @@ def verify(path):
     assert mock[1]['raw_cas']=='7732-18-5'
     convert(fixture,path/'views',{t:[1,1]})
     assert verify_views(path/'views',t,[1,1])==1
+    from src.prep import verify_export
+    base=path/'views'
+    spec={t:[1,1]}
+    manifest=base/'manifest.tsv'
+    pin=digest(manifest)
+    assert verify_export(base,spec,pin)=={t:1}
+    reject(lambda:verify_export(base,spec,'0'*64))
+    def changed(file,content):
+        old=file.read_bytes()
+        assert content!=old
+        try:
+            file.write_bytes(content)
+            reject(lambda:verify_export(base,spec))
+        finally: file.write_bytes(old)
+    table_path=base/view/'all_data.tsv'
+    lines=table_path.read_bytes().splitlines(keepends=True)
+    changed(table_path,b''.join([lines[0],lines[2],lines[1]]))
+    for field in ('mol_logp','tpsa','severity','quantitative_ready','eligible','panel_member'):
+        fields=lines[1].split(b'\t')
+        fields[lines[0].strip().decode().split('\t').index(field)]=b'999'
+        changed(table_path,lines[0]+b'\t'.join(fields)+lines[2])
+    counts=base/'counts.tsv'
+    changed(counts,counts.read_bytes()+b'\n')
+    raw=manifest.read_bytes()
+    for bad in (b'',raw+raw.splitlines(keepends=True)[1],raw.replace(b'counts.tsv',b'../x'),raw[:-4]):
+        changed(manifest,bad)
+    extra=base/'unexpected.bin'
+    with TemporaryDirectory() as tmpdir:
+        moved=Path(tmpdir)/'counts.tsv'
+        counts.rename(moved)
+        try: reject(lambda:verify_export(base,spec))
+        finally: moved.rename(counts)
+        extra.write_bytes(b'unexpected')
+        try: reject(lambda:verify_export(base,spec))
+        finally: extra.rename(Path(tmpdir)/'extra')
+    assert verify_export(base,spec,pin)=={t:1}
+    from src.release import screen
+    from src.usage import assessment
+    example=[dict(measurement_id='0702/expert/44',role='expert',compound_id='demo')]
+    screen(example,'0702')
+    assert example[0]['representative']==example[0]['source_count']==''
+    assert example[0]['operator']=='>' and example[0]['severity']==''
+    panel=list(read(base/view/'validation_data.tsv'))
+    assert assessment(panel,'structure_eligible')['status']=='ready'
+    assert assessment(panel,'descriptor_eligible')['status']=='ready'
+    assert assessment(panel,'binary_label_eligible')['status']=='unavailable'
+    assert assessment(panel,'quantitative_value_eligible')['status']=='unavailable'
+    assert evaluate(None,[], 'missing',path/'never',True)['status']=='unavailable'
+    assert not (path/'never').exists()
     assert prepare([dict(reversed(list(rows[1].items())))],cfg)[0]['tpsa']==table[1]['tpsa']
     assert prepare([rows[1]|{'original':''}],cfg)[0]['value']==''
     assert prepare([rows[1]|{'raw_cas':'1979/6/1'}],cfg)[0]['flags']=='cas'

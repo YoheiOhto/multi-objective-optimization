@@ -23,7 +23,9 @@ def screen(rows,test):
     limits={r['measurement_id']:r['restriction'] for r in read(META/'restrictions.tsv')}
     for r in rows:
         key=r['measurement_id']
-        r.update(structure_group=test+'/'+r['compound_id'],decision='',evidence_class='',source_count=0)
+        # No archived source inspection took place. Empty is distinct from zero matches.
+        r.update(evidence_class='',decision='',source_count='',representative='',
+                 structure_group=test+'/'+r['compound_id'])
         if r['role']=='expert':
             r.update(severity='',quantitative_ready=0,decision='await_evidence')
             if limits.get(key)=='hold_structure':

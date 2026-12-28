@@ -3,7 +3,6 @@ from collections import Counter,defaultdict
 import re, math
 from rdkit import Chem
 from .core import cas_ok,check,chemistry
-from .prep import reviews
 
 REASONS='expert_cas expert_smiles expert_canonical expert_inchi expert_morgan same_structure conflicting_structure_label invalid_cas date_string invalid_smiles multicomponent stereo_variant stereo_specified missing_descriptor missing_label pending_source other'.split()
 
@@ -16,11 +15,11 @@ def date_text(value):
     except ValueError: return False
     return True
 
-def annotate(test,rows):
+def annotate(test,rows,review_table=None):
     by=defaultdict(list)
     exp=defaultdict(set)
     nostereo=defaultdict(set)
-    reviews_by_id=reviews()
+    reviews_by_id=review_table or {}
     for r in rows:
         c=r['canonical']
         if c:
