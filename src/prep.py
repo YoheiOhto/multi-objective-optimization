@@ -73,6 +73,8 @@ def verify(base,t,sizes,read=read):
     rows=list(read(public/'all_data.tsv'))
     pool=list(read(folder/'cas_sev_use.tsv'))
     experts=list(read(folder/'validation_pubchem.tsv'))
+    check(rows and {'measurement_id','eligible','role','compound_id','operator','mol_logp','quantitative_ready'} <= rows[0].keys(),
+          'Legacy or incomplete input. Run python -m src.prep convert converted --baseline .')
     check(rows==pool+experts and experts==list(read(public/'validation_data.tsv')),'cross-view mismatch')
     check([len(pool),len(experts)]==sizes,'row balance')
     keys=set()
@@ -105,6 +107,11 @@ def verify(base,t,sizes,read=read):
     return len(keys)
 
 def convert(base,out,tests,evidence=None):
+    cfg=json.loads((ROOT/'configs/study.json').read_text())
+    full=tests==cfg['tests']
+    if full:
+        from .release import check_baseline
+        check_baseline(base)
     if evidence is not None:
         from .adjudicate import references,adjudicate
         needed=set()
@@ -123,7 +130,11 @@ def convert(base,out,tests,evidence=None):
         if t=='1001':
             conflicts=[r for r in rows if r['role']=='pool' and r['CAS'] in ('79-06-1','59-05-2')]
             check(len(conflicts)==2 and all(r['split']=='excluded_expert' and not r['severity'] for r in conflicts),'1001 overlap')
-        if evidence is not None: adjudicate(evidence,t,rows,matches)
+        if evidence is not None:
+            adjudicate(evidence,t,rows,matches)
+        elif full:
+            from .release import screen
+            screen(rows,t)
         pool,expert=rows[:sizes[0]],rows[sizes[0]:]
         for name,view in [('data/processed/'+t+'/cas_sev_use',pool),
                           ('data/processed/'+t+'/validation_pubchem',expert),
@@ -132,6 +143,9 @@ def convert(base,out,tests,evidence=None):
             save(out/(name+'.tsv'),view)
         n=verify(out,t,sizes)
         summary.append(dict(test=t,original_pool=len(pool),expert=len(expert),eligible=n,excluded_or_held=len(pool)-n))
+    if full:
+        from .release import audit
+        audit(out,evidence is not None)
     save(out/'manifest.tsv',[dict(file=str(p.relative_to(out)),sha256=digest(p)) for p in sorted(out.rglob('*.tsv'))])
     save(out/'counts.tsv',summary)
 

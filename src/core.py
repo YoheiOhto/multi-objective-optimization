@@ -58,7 +58,12 @@ def prepare(rows, cfg):
         r.update(chemistry(r['smiles']))
         r['cas']=r['raw_cas'].strip()
         reasons=[]
-        if not cas_ok(r['cas']): reasons.append('cas')
+        if r.get('source_ids'):
+            check(cfg.get('candidate_mode')=='concordant' and r['role']=='pool'
+                  and r['id']=='unit/'+r['test']+'/'+r['compound_id'] and not r['cas']
+                  and len(json.loads(r['source_ids']))==len(json.loads(r['source_cas']))>1
+                  and all(cas_ok(c) for c in json.loads(r['source_cas'])),'invalid merged unit')
+        elif not cas_ok(r['cas']): reasons.append('cas')
         if not r.get('inchikey'): reasons.append('structure')
         if r['reason']: reasons.append(r['reason'])
         if r['operator']!='=': reasons.append('nonexact')

@@ -11,17 +11,24 @@ def records(folder,test):
     for r in read(folder/'data_validation_test_and_HTS'/test/'all_data.tsv'):
         yield r
 
-def matrices(folder,test,out,*,design,normalization,held_out,method_approved):
+def matrices(folder,test,out,*,design,normalization,held_out,method_approved,candidate_mode='standard'):
     """Opt-in only. Never infer a test split from the current input order."""
     check(method_approved is True,'method approval required')
     cfg=config()
-    cfg.update(design=design,normalization=normalization,method_approved=True)
+    check(candidate_mode in ('standard','concordant'),'candidate mode')
+    cfg.update(candidate_mode=candidate_mode,design=design,normalization=normalization,method_approved=True)
     held=set(held_out)
     check(bool(held)==(design=='independent'),'test membership')
     rows=[]
     from .usage import permissions
     review=reviews()
-    for a in records(folder,test):
+    data=list(records(folder,test))
+    from .usage import units
+    extra=[u for u in units(data,include_concordant=True) if u['alternative']] if candidate_mode=='concordant' else []
+    by_id={a['measurement_id']:a for a in data}
+    absorbed={mid for u in extra for mid in u['measurement_ids']}
+    for a in data:
+        if a['measurement_id'] in absorbed: continue
         r=record(test,a['role'],int(a['old_row']),[a['old_cas'],a['original'],a['CanonicalSmiles']],review)
         check(r['id']==a['measurement_id'],'identifier')
         r['old_test']=r['id'] in held
@@ -31,6 +38,15 @@ def matrices(folder,test,out,*,design,normalization,held_out,method_approved):
         if not (gates['binary_label_eligible'] or gates['quantitative_value_eligible']):
             r['reason']=r['reason'] or 'held'
         if a['role']=='pool' and a['eligible']!='1': r['reason']=r['reason'] or 'excluded'
+        rows.append(r)
+    for u in extra:
+        ids=u['measurement_ids']
+        sources=[by_id[i] for i in ids]
+        check(all(s['canonical']==u['canonical'] for s in sources),'unit membership')
+        r=record(test,'pool',0,['',str(u['value']),u['canonical']],{})
+        r.update(id='unit/'+u['unit_id'],row='',source_ids=json.dumps(ids),
+                 source_cas=json.dumps([s['CAS'] for s in sources]),structure_eligible=True)
+        r['old_test']=r['id'] in held
         rows.append(r)
     check(held<={r['id'] for r in rows},'unknown test IDs')
     return build(rows,cfg,out)
