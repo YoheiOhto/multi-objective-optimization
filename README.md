@@ -1,83 +1,30 @@
-# Multi-Objective Optimization of Reference Compound Lists for Rigorous Evaluation of Predictive Toxicity Models
+# Multi-objective optimization of reference compound lists for rigorous evaluation of predictive toxicity models
 
-This repository optimizes a set of compounds using a genetic algorithm. Furthermore, we curate a dataset of compounds used in pharmaceutical safety test validation studies by JaCVAM and compare them with the compounds derived from the genetic algorithm.
+[Journal of Cheminformatics, DOI 10.1186/s13321-026-01370-8](https://doi.org/10.1186/s13321-026-01370-8)
 
----
+## Review status
 
-## Publication
-### preprint
-Rigorous Evaluation of Predictive Toxicity Models by Multi-Objective Optimization of Reference Compound Lists Using Genetic Algorithms  
-https://arxiv.org/abs/2505.07140  
+The [public baseline 81dee04f](https://github.com/mizuno-group/multi-objective-optimization/tree/81dee04fb8581b4401553483c2b58d3d297dc9ff) preserves the earlier code and data. Its identity as the actual publication run is unconfirmed. The 1,030 historical results in that baseline are separate from this fork. No result files are changed here. No search, training, inference, statistical analysis or figure generation has been repeated on study data. Reproduction of the published results with these changes remains unverified.
 
-### peer-reviewed publication
-not yet
+This code-only change excludes all mixed-source exports. The existing fork tables are legacy inputs. The separately reviewed candidate tables preserve all 75,761 pool records and 402 expert records. Of the pool rows, 72,767 pass the provisional eligibility checks. The other 2,994 remain traceable. All 402 expert memberships are retained. Use src.usage.permissions for each endpoint. Of 48 supported values, 39 are binary and nine continuous. Database evidence is distinct from primary-study confirmation. Do not train on every row of all_data.tsv.
 
----
+## Reproducibility
 
-## File Structure
+Use CPython 3.12.3 on Linux x86-64 in a clean environment at the repository root.
 
-The project is organized into the following main directories:
+```sh
+python -m pip install -r requirements.txt
+python verify.py
 
-- **data/**: Contains data files.
-- **processed/**: Processed data.
-- **raw/**: Raw data.
-- **result/**: The directory is structured to correspond with the figures in our paper.
-- **data_validation_test_and_HTS/**: Contains validation test and HTS (High-Throughput Screening) data in an easy-to-use format.
-- **notebook/**: Contains Jupyter Notebooks for various tasks.
-- **experiment/**:
-  - `0_dataset_unbalance.ipynb`: Visualizes the imbalance in the number of positive data points and the bias in toxicity strength within the dataset.
-  - `1_GA.ipynb`: Runs the multi-objective genetic algorithm (GA) to optimize compound sets based on similarity scores and toxicity variation.
-  - `2_UMAP.ipynb`: Uses UMAP to visualize the distribution of compounds generated through a genetic algorithm.
-  - `3_random_generation.ipynb`: Compares the random population, GA results, and the validation test dataset by generating various plots and histograms.
-  - `4_use_each_gen_for_eval.ipynb`: Analyzes the performance of the GA by measuring the distance of the generated compound sets from the Pareto front.
-  - `5_tox_prediction.ipynb`: Compares toxicity prediction performance between the validation data and the GA-generated datasets.
-- **preprocess/**:
-  - `0_preprocess_ice.ipynb`: Extracts LD50 or DART test data, including CAS-RN and toxicity information, from the ICE dataset.
-  - `1_preprocess_toxcast.ipynb`: Extracts Tox21 ER or AR test data, including CAS-RN and toxicity information, from the ToxCast dataset.
-  - `2_preprocess_validation_test.ipynb`: Prepares the main dataset for the genetic algorithm by removing compounds used in the validation test.
-  - `3_preprocess_for_lookup.ipynb`: Creates lookup tables containing canonical SMILES and physicochemical properties for compound pairs by utilizing PubChemPy and CAS-RN.
-  - `4_preprocess_for_tox_prediction.ipynb`: Prepares the datasets for toxicity prediction by splitting the data into training, evaluation, test, and GA-selected sets.
-- **src/**: Python scripts for core functionalities.
-  - `ga.py`: Genetic algorithm core components.
-  - `prep.py`: Data preprocessing scripts.
-  - `util.py`: Utility functions.
-- **requirements.txt**: Lists the project dependencies.
+```
 
----
+The first Python command after installation uses synthetic records. Use an empty converted directory path for notebook inputs. For regeneration use a separate, unmodified checkout of the linked baseline and a new destination.
 
-## Data sources
+```sh
+python -m src.prep convert converted --baseline ../baseline
+python -m src.prep verify converted
+```
 
-The JaCVAM reference compound sets were obtained from the validation documents listed in Supplementary Table 1 of the manuscript and available through the Japanese Center for the Validation of Alternative Methods (JaCVAM): [https://www.jacvam.go.jp/](https://www.jacvam.go.jp/)
+This screening run holds all expert outcomes. See DATA_AVAILABILITY.md for evidence mode. None of these conversion or verification commands trains on real data, regenerates figures or builds full matrices. Install requirements-analysis.txt separately for optional analysis functions. Run python verify_analysis.py for mock generation evaluation, synthetic plotting and Optuna. See [access conditions](docs/rights.tsv), [evidence inputs](DATA_AVAILABILITY.md) and the [cell inventory](docs/cell_map.tsv). Read [changes](CHANGELOG.md), [data availability](DATA_AVAILABILITY.md), [schema](docs/data_dictionary.md), [corrections](docs/corrections.md), [notebook differences](docs/functions.tsv) and [reproduction limits](docs/reproducibility.md).
 
-Acute oral toxicity and developmental and reproductive toxicity data were obtained from the Integrated Chemical Environment (ICE): [https://ice.ntp.niehs.nih.gov/downloads/DataonNICE/](https://ice.ntp.niehs.nih.gov/downloads/DataonNICE/)
-
-The ICE input files used in the preprocessing notebooks were:
-
-- `Acute_Oral_Toxicity.xlsx`
-- `DART.xlsx`
-
-Endocrine-related toxicity data were obtained from the Tox21 resources described in the manuscript and accessed through the corresponding TDC/Tox21 data resources:
-
-- Therapeutics Data Commons: [https://tdcommons.ai/single_pred_tasks/tox/](https://tdcommons.ai/single_pred_tasks/tox/)
-- Tox21 Data and Tools: [https://tox21.gov/data-and-tools/](https://tox21.gov/data-and-tools/)
-
-Endocrine-related assay data were derived from Tox21 assay records included in the U.S. EPA ToxCast invitrodb data release: [https://www.epa.gov/comptox-tools/exploring-toxcast-data](https://www.epa.gov/comptox-tools/exploring-toxcast-data)
-
-Chemical structures were retrieved using the PubChem API as described in the manuscript. The processed assay-specific datasets used in the analyses are provided in this repository.
-
----
-
-## Authors
-
-- **Yohei Ohto** - Main contributor  
-- **Tadahaya Mizuno** - Correspondence  
-
----
-
-## Contact
-
-If you have any questions or comments, please feel free to create an issue on GitHub here, or email us:
-
-- oy826c60[at]gmail.com  
-- tadahaya[at]gmail.com  
-- tadahaya[at]mol.f.u-tokyo.ac.jp
+The workflow in docs/synthetic-ci.yml is an inactive template for authorized maintainers. The converted folder and evidence annotations must remain local.

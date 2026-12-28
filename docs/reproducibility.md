@@ -1,0 +1,11 @@
+# Methods and limitations
+
+Use the README commands from the repository root. The converter checks each archived pool and validation row against both public views. It computes Crippen MolLogP and default TPSA on intact structures and compares non-chiral Morgan fingerprints (radius 2, 2048 bits). The candidate table is generated once and projected into public and processed views. Existing raw provenance tables are retained for comparison. The earlier xlogp and tpsa fields in other/all_pubchem_data.tsv are unreliable and must not be used as corrected input.
+
+Use src.inputs.records to read verified records. Select eligible rows only. The independent design requires predeclared test IDs and isolates their whole structures before scaling. Complement evaluation removes selected structures from training. It is not an independent holdout. No test selection is inferred. Expert records require source review before scoring. An empty severity is deliberate.
+
+A common candidate reference supplies a median and IQR per axis with the normal-reference multiplier. A zero IQR uses 1 in its place. candidate_max also divides distances by the pool diameter. robust_only omits that step. Neither choice is automatically adopted. Matrices are opt-in. Structure similarity is minimized and property distance and response diversity are maximized. Binary response uses log-binomial mass and continuous response uses population standard deviation.
+
+The revised NSGA-II workflow tracks the final front separately from the archive. Weighted rank selection requires explicit weights and uses lexicographic tie breaking. It is not certified as S4. Figure inputs use a shared selected panel or explicit run, assay, generation, position and membership. No near-value matching is allowed. The exact historical sampling and S5 settings remain unverified. See functions.tsv before using optional workflows.
+
+src.usage.assessment requires complete panels by default. Missing endpoints do not prevent separately permitted structural comparisons. src.research.scores returns None for an unavailable toxicity component. src.usage.units(rows, include_concordant=True) is an optional structural sampling frame with all measurement IDs. It does not alter the default GA inputs. Do not infer specimen identity. No historical outcome is read by these entry points.

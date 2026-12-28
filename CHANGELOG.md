@@ -1,0 +1,8 @@
+# Draft input and software corrections
+
+The comparison base is [81dee04f](https://github.com/mizuno-group/multi-objective-optimization/tree/81dee04fb8581b4401553483c2b58d3d297dc9ff). Its use as the actual publication run is unconfirmed. All historical result files are preserved. Results have not been recomputed or revalidated with these inputs.
+
+- Added local conversion for 52 assay tables with headers, measurement and structure identifiers, explicit eligibility, separate descriptor definitions and source-review fields. Old numerical fields remain traceable. Seven upstream reference tables remain historical.
+- Excluded expert overlaps from candidates. Retained all records in duplicate groups for adjudication. A repeated structure is insufficient evidence for merging specimens.
+- Added reproducible input conversion, checked matrix indexing, fixed-size population management, occurrence matching, probability-based ROC and missing single-class AUROC.
+- Reworked eleven notebooks as opt-in workflows. See docs/functions.tsv for incompatible changes, partial functions and optional dependencies. These notebooks do not reproduce the publication's exact study protocol.

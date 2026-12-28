@@ -1,300 +1,152 @@
-import os
-import random
-import time
+"""Offline rebuild. No search, prediction, training or plotting entry point."""
+import argparse,csv,json
+from collections import Counter,defaultdict
 from pathlib import Path
+from .core import ROOT,check,read,save,build,digest
 
-import numpy as np
-import pandas as pd
-import pubchempy as pcp
-from rdkit import Chem, DataStructs
-from rdkit.Chem import AllChem
-from scipy.stats import norm
-from sklearn.preprocessing import robust_scale
-from tqdm import tqdm
-from util import file_checker, getLogger, robust_z, set_logger
+def lines(p):
+    with p.open(encoding='utf-8-sig',newline='') as f:
+        yield from csv.reader(f,delimiter='\t')
 
-def prep_for_09(test, lig="ago"):
-    if test != "07":
-        output_path = f"../../data/processed/09{test}_{lig}/cas_sev.tsv"
+def record(t,role,i,parts,review):
+    cas,y,s=parts[:3]
+    extra=review.get((t,str(i)),{}) if role=='expert' else {}
+    check(extra.get('cas',cas.strip())==cas.strip(),'review key mismatch')
+    return dict(id=f'{t}/{role}/{i}',test=t,role=role,row=i,raw_cas=cas,
+                original=y,smiles=s,binary=not t.startswith('07'),old_test=False,
+                reference=extra.get('reference',''),operator=extra.get('operator') or '=',
+                pc10=extra.get('pc10',''),pc50=extra.get('pc50',''),
+                reason=extra.get('reason',''),source=extra.get('source',''),
+                reference_unit='mg/kg' if extra and t=='0702' else '')
+
+def reviews():
+    if not (ROOT/'configs/review.tsv').exists(): return {}
+    return {(r['test'],r['row']):r for r in read(ROOT/'configs/review.tsv')}
+
+
+from .core import prepare,chemistry,lookup
+
+import math
+
+def snapshot(base,t,sizes,review):
+    p=base/'data/processed'/t
+    view=base/'data_validation_test_and_HTS'/t
+    pub=list(read(view/'all_data.tsv'))
+    check(len(pub)==sum(sizes) and pub[sizes[0]:]==list(read(view/'validation_data.tsv')),t+' public mismatch')
+    rows=[]
+    for role,file,total in zip(('pool','expert'),('cas_sev_use','validation_pubchem'),sizes):
+        old=list(lines(p/(file+'.tsv')))
+        check(len(old)==total,t+' count')
+        for i,fields in enumerate(old,1):
+            item=pub[len(rows)]
+            check(set(item)=={'CAS','severity','CanonicalSmiles','xlogp','tpsa'},'legacy schema')
+            check(len(fields)==(3 if role=='pool' else 5),'field count')
+            r=record(t,role,i,fields,review)
+            check(item['CAS'].strip()==fields[0].strip() and item['CanonicalSmiles']==fields[2]
+                  and (item['severity']==fields[1] or float(item['severity'])==float(fields[1])),r['id']+' conflicting legacy views')
+            r.update(input_file=file+'.tsv',legacy_xlogp=item['xlogp'],legacy_tpsa=item['tpsa'],
+                     name='',unit=r['reference_unit'] if r['operator']=='>' else '',
+                     source_status='review' if r['reason'] else 'archived_only')
+            rows.append(r)
+    return rows
+
+def public_rows(rows,cfg):
+    table=prepare(rows,cfg)
+    result=[]
+    for x in table:
+        # Old test assignments are intentionally absent in these input-only views.
+        allowed=x['split']=='candidate'
+        result.append(dict(CAS=x['cas'],severity=x['value'],CanonicalSmiles=x['smiles'],
+            xlogp='',tpsa=x['tpsa'],mol_logp=x['mol_logp'],canonical=x['canonical'],
+            compound_id=x['compound_id'],measurement_id=x['id'],inchikey=x['inchikey'],
+            role=x['role'],eligible=int(allowed),flags=x['flags'],original=x['original'],
+            operator=x['operator'],unit=x['unit'],name=x['name'],source_status=x['source_status'],
+            reference=x['reference'],reference_unit=x['reference_unit'],source=x['source'],
+            pc10=x['pc10'],pc50=x['pc50'],old_cas=x['raw_cas'],old_row=x['row'],
+            legacy_xlogp=x['legacy_xlogp'],legacy_tpsa=x['legacy_tpsa'],
+            fingerprint_overlap=int(x['morgan_expert']),split=x['split']))
+    return result
+
+def verify(base,t,sizes,read=read):
+    folder=base/'data/processed'/t
+    public=base/'data_validation_test_and_HTS'/t
+    rows=list(read(public/'all_data.tsv'))
+    pool=list(read(folder/'cas_sev_use.tsv'))
+    experts=list(read(folder/'validation_pubchem.tsv'))
+    check(rows==pool+experts and experts==list(read(public/'validation_data.tsv')),'cross-view mismatch')
+    check([len(pool),len(experts)]==sizes,'row balance')
+    keys=set()
+    used_cas=set()
+    cas={r['CAS'] for r in experts}
+    structures={r['canonical'] for r in experts}
+    for i,r in enumerate(rows):
+        role,num=('pool',i+1) if i<len(pool) else ('expert',i-len(pool)+1)
+        check(r['measurement_id']==f'{t}/{role}/{num}' and r['role']==role,'identity')
+        check(r['eligible'] in ['0','1'] and not r['xlogp'],'schema')
+        if r['canonical']:
+            d=chemistry(r['CanonicalSmiles'])
+            check(all(str(d[k])==r[k] for k in ('canonical','compound_id','inchikey','mol_logp','tpsa')),'structure')
+        else: check(bool(r['flags']),'missing structure')
+        if r['flags'] or r['operator']!='=': check(not r['severity'],'unresolved')
+        if r['severity']:
+            y=float(r['severity'])
+            check(math.isfinite(y) and (t.startswith('07') or y in (0,1)),'range')
+        check(r['status'] in ('A','B','C','D','E') and (role=='expert' or r['quantitative_ready']==r['eligible']),'status')
+        check((r['status'] in ('A','B'))==(r['eligible']=='1'),'eligibility')
+        if role=='expert':
+            ready=r.get('evidence_class') in ('A','B')
+            check(r['panel_member']=='1' and (r['quantitative_ready']=='1')==ready and bool(r['severity'])==ready,'expert evidence')
+            if ready: check(r['severity']==r['original'] and r['operator']=='=' and int(r['source_count'])>0,'expert source')
+        if r['eligible']=='1':
+            check(role=='pool' and r['severity'] and not r['flags'] and r['CAS'] not in cas and
+                  r['canonical'] not in structures and r['canonical'] not in keys and r['CAS'] not in used_cas,'overlap')
+            keys.add(r['canonical'])
+            used_cas.add(r['CAS'])
+    return len(keys)
+
+def convert(base,out,tests,evidence=None):
+    if evidence is not None:
+        from .adjudicate import references,adjudicate
+        needed=set()
+        for t,sizes in tests.items():
+            for row in public_rows(snapshot(base,t,sizes,reviews()),json.loads((ROOT/'configs/study.json').read_text())):
+                if row['role']=='expert' or row['split']=='hold':needed.add(row['CAS'])
+        matches=references(evidence,needed)
+    cfg=json.loads((ROOT/'configs/study.json').read_text())
+    out.mkdir(exist_ok=False,parents=True)
+    summary=[]
+    review=reviews()
+    if evidence is not None: check(len(review)==7,"review.tsv required for evidence mode")
+    for t,sizes in tests.items():
+        from .audit import annotate
+        rows=annotate(t,public_rows(snapshot(base,t,sizes,review),cfg))
+        if t=='1001':
+            conflicts=[r for r in rows if r['role']=='pool' and r['CAS'] in ('79-06-1','59-05-2')]
+            check(len(conflicts)==2 and all(r['split']=='excluded_expert' and not r['severity'] for r in conflicts),'1001 overlap')
+        if evidence is not None: adjudicate(evidence,t,rows,matches)
+        pool,expert=rows[:sizes[0]],rows[sizes[0]:]
+        for name,view in [('data/processed/'+t+'/cas_sev_use',pool),
+                          ('data/processed/'+t+'/validation_pubchem',expert),
+                          ('data_validation_test_and_HTS/'+t+'/all_data',rows),
+                          ('data_validation_test_and_HTS/'+t+'/validation_data',expert)]:
+            save(out/(name+'.tsv'),view)
+        n=verify(out,t,sizes)
+        summary.append(dict(test=t,original_pool=len(pool),expert=len(expert),eligible=n,excluded_or_held=len(pool)-n))
+    save(out/'manifest.tsv',[dict(file=str(p.relative_to(out)),sha256=digest(p)) for p in sorted(out.rglob('*.tsv'))])
+    save(out/'counts.tsv',summary)
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('action',choices=['convert','verify'])
+    parser.add_argument('directory',type=Path)
+    parser.add_argument('--baseline',type=Path)
+    parser.add_argument('--evidence',type=Path)
+    a=parser.parse_args()
+    tests=json.loads((ROOT/'configs/study.json').read_text())['tests']
+    if a.action=='convert':
+        if a.baseline is None: parser.error('provide --baseline with the unmodified public input tree')
+        convert(a.baseline,a.directory,tests,a.evidence)
     else:
-        output_path = f"../../data/processed/09{test}/cas_sev.tsv"
-    overwrite = False
-    if file_checker(output_path, overwrite):
-        df_AR_ago = pd.read_csv("../../data/processed/tox21/tox21_AR_ago.tsv", sep="\t", header=None)
-        df_AR_anta = pd.read_csv("../../data/processed/tox21/tox21_AR_anta.tsv", sep="\t", header=None)
-        df_ERa_ago = pd.read_csv("../../data/processed/tox21/tox21_ERa_ago.tsv", sep="\t", header=None)
-        df_ERa_anta = pd.read_csv("../../data/processed/tox21/tox21_ERa_anta.tsv", sep="\t", header=None)
-        df_ERb_ago = pd.read_csv("../../data/processed/tox21/tox21_ERb_ago.tsv", sep="\t", header=None)
-        df_ERb_anta = pd.read_csv("../../data/processed/tox21/tox21_ERb_anta.tsv", sep="\t", header=None)
+        for t,sizes in tests.items(): print(t,verify(a.directory,t,sizes))
 
-        if test == "01" and lig == "ago":
-            data = [df_ERa_ago, df_ERb_ago]
-        elif test == "01" and lig == "anta":
-            data = [df_ERa_anta, df_ERb_anta]
-        elif test == "02" and lig == "ago":
-            data = [df_ERa_ago]
-        elif test == "02" and lig == "anta":
-            data = [df_ERa_anta]
-        elif test == "04" and lig == "ago":
-            data = [df_AR_ago]
-        elif test == "04" and lig == "anta":
-            data = [df_AR_anta]
-        elif test == "05" and lig == "ago":
-            data = [df_AR_ago]
-        elif test == "05" and lig == "anta":
-            data = [df_AR_anta]
-        elif test == "07":
-            data = [df_ERa_ago, df_ERa_anta]
-
-        cas_sev = dict()
-        for x in data:
-            df = x
-            for i in range(len(df)):
-                if df.iloc[i,0] not in cas_sev.keys():
-                    cas_sev[df.iloc[i,0]] = set()
-                    cas_sev[df.iloc[i,0]].add(df.iloc[i,1])
-                else:
-                    cas_sev[df.iloc[i,0]].add(df.iloc[i,1])  
-        
-        cas_sev_use = dict()
-        for i in cas_sev.keys():
-            if list(cas_sev[i]) == [0, 1]:
-                cas_sev_use[i] = 1
-            else:
-                cas_sev_use[i] = list(cas_sev[i])[0]
-
-        cas = dict()
-        tsv = []
-        for x in data:
-            df = x
-            for i in range(len(df)):
-                if df.iloc[i,0] not in cas.keys():
-                    cas[df.iloc[i,0]] = 0
-                    col = []
-                    for n in range(len(df.iloc[i])):
-                        if n == 1:
-                            col.append(cas_sev_use[df.iloc[i,0]])
-                            continue
-                        col.append(df.iloc[i,n])
-                    tsv.append(col)
-                else:
-                    continue
-        if test != "07":
-            os.makedirs(f"../../data/processed/09{test}_{lig}", exist_ok=True)
-        else:
-            os.makedirs(f"../../data/processed/09{test}", exist_ok=True)
-        if test != "07":
-            pd.DataFrame(tsv).to_csv(f"../../data/processed/09{test}_{lig}/cas_sev.tsv", sep="\t", header=None, index=False)
-        else:
-            pd.DataFrame(tsv).to_csv(f"../../data/processed/09{test}/cas_sev.tsv", sep="\t", header=None, index=False)
-
-def prep_for_ga(test_num, lig="ago"):
-    if "09" in test_num and "07" not in test_num:
-        output_path = f"../../data/processed/{test_num}_{lig}/for_GA.tsv"
-    else:
-        output_path = f"../../data/processed/{test_num}/for_GA.tsv"
-
-    overwrite = False
-    if file_checker(output_path, overwrite):
-        if "09" in test_num and "07" not in test_num:
-            whole_df = pd.read_csv(f"../../data/processed/{test_num}_{lig}/cas_sev.tsv", sep="\t", header=None)
-            val_df = pd.read_csv(f"../../data/raw/validation_test_cas/{test_num}_{lig}.csv", header=None)
-
-        else:
-            whole_df = pd.read_csv(f"../../data/processed/{test_num}/cas_sev.tsv", sep="\t", header=None)
-            val_df = pd.read_csv(f"../../data/raw/validation_test_cas/{test_num}.csv", header=None)
-        
-        cas_val = set(val_df.iloc[:,0])
-
-        tsv = []
-        for i in range(len(whole_df)):
-            if whole_df.iloc[i,0] in cas_val:
-                continue
-            col = []
-            for n in range(len(whole_df.iloc[i])):
-                col.append(whole_df.iloc[i,n])
-            tsv.append(col)
-
-        if "09" in test_num and "07" not in test_num:
-            pd.DataFrame(tsv).to_csv(f"../../data/processed/{test_num}_{lig}/for_GA.tsv", sep="\t", header=None, index=False)
-        else:
-            pd.DataFrame(tsv).to_csv(f"../../data/processed/{test_num}/for_GA.tsv", sep="\t", header=None, index=False)
-
-def prep_validation(test_num, lig="ago"):
-    if "09" in test_num and "07" not in test_num:
-        output_path = f"../../data/processed/{test_num}_{lig}/validation.tsv"
-    else:
-        output_path = f"../../data/processed/{test_num}/validation.tsv" 
-
-    overwrite = False
-    if file_checker(output_path, overwrite):
-        if "09" in test_num and "07" not in test_num:
-            whole_df = pd.read_csv(f"../../data/processed/{test_num}_{lig}/cas_sev.tsv", sep="\t", header=None)
-            val_df = pd.read_csv(f"../../data/raw/validation_test_cas/{test_num}_{lig}.csv", header=None)
-
-        else:
-            whole_df = pd.read_csv(f"../../data/processed/{test_num}/cas_sev.tsv", sep="\t", header=None)
-            val_df = pd.read_csv(f"../../data/raw/validation_test_cas/{test_num}.csv", header=None)
-
-        cas_val = set(val_df.iloc[:,0])
-
-        tsv = []
-        for i in range(len(whole_df)):
-            if whole_df.iloc[i,0] not in cas_val:
-                continue
-            col = []
-            for n in range(len(whole_df.iloc[i])):
-                col.append(whole_df.iloc[i,n])
-            tsv.append(col)
-        
-        df_tsv = pd.DataFrame(tsv)
-        if "09" in test_num and "07" not in test_num:
-            pd.DataFrame(tsv).to_csv(f"../../data/processed/{test_num}_{lig}/validation.tsv", sep="\t", header=None, index=False)
-        else:
-            pd.DataFrame(tsv).to_csv(f"../../data/processed/{test_num}/validation.tsv", sep="\t", header=None, index=False)
-        
-        cas_in_whole = set(df_tsv.iloc[:,0])
-        cas_not_in_whole = list(cas_val - cas_in_whole)
-        print(cas_not_in_whole)
-
-        tsv_2 = []
-        for cas in cas_not_in_whole:
-            tsv_2.append([cas, ""])
-            
-        tsv_2 = sorted(tsv_2, key=lambda x: x[0])
-
-        if "09" in test_num and "07" not in test_num:
-            pd.DataFrame(tsv_2).to_csv(f"../../data/processed/{test_num}_{lig}/cas_not_in_whole.tsv", sep="\t", header=None, index=False)
-        else:
-            pd.DataFrame(tsv_2).to_csv(f"../../data/processed/{test_num}/cas_not_in_whole.tsv", sep="\t", header=None, index=False)
-
-def prep_pubchem_bycas(cas_list, property):
-    set_logger()
-    logger = getLogger(__name__)
-    
-    result_df = pd.DataFrame()
-    error = []
-
-    for cas in tqdm(cas_list):
-        try:
-            results = pcp.get_properties(property, cas, 'name', as_dataframe=True)
-            results["CAS"] = cas
-            result_df = pd.concat([results, result_df],axis=0,join='outer',sort=True)
-        except:
-            cas_1 = "CAS-" + cas
-            logger.info("cas = %s", cas_1)
-            try:
-                results = pcp.get_properties(property, cas, 'name', as_dataframe=True)
-                results["CAS"] = cas
-                result_df = pd.concat([result, result_df],axis=0,join='outer',sort=True)
-            except Exception as e:
-                error.append(cas)
-                logger.error("An error occurred: %s", e)
-                continue
-
-        time.sleep(random.uniform(1,3))
-    
-    result_df = result_df.reset_index()
-    return result_df, error
-
-def for_lookup(data):
-    # get ecfp
-    smiles = data.iloc[:,2]
-    ecfp = []
-    radius = 2
-    nBits = 2048
-    for i in range(len(smiles)):
-        mol = Chem.MolFromSmiles(smiles[i])
-        fp = AllChem.GetMorganFingerprintAsBitVect(mol, radius, nBits)
-        ecfp.append(fp)
-    
-    # scaling phisical property
-    logp = list(data.iloc[:,3])
-    tpsa = list(data.iloc[:,4])
-    logp_z = robust_z(logp) 
-    tpsa_z = robust_z(tpsa)
-    
-    phisi = []
-    for i in tqdm(range(len(logp_z))):
-        for n in range(len(logp_z)):
-            if i >= n:
-                continue
-            v_i = np.array([logp_z[i], tpsa_z[i]])
-            v_n = np.array([logp_z[n], tpsa_z[n]])
-            dist =  np.linalg.norm(v_i - v_n)
-            phisi.append(dist)
-    
-    max_phisi = max(phisi)
-
-    phisi_m = []
-    for i in range(len(phisi)):
-        phisi_m.append(phisi[i] / max_phisi)
-
-    cas = data.iloc[:,1]
-    
-    num = 0
-    output = dict()
-    for i in tqdm(range(len(data))):
-        for n in range(len(data)):
-            if i >= n:
-                continue
-            output[f"{cas[i]}, {cas[n]}"] = []
-            # structure
-            output[f"{cas[i]}, {cas[n]}"].append(DataStructs.TanimotoSimilarity(ecfp[i],ecfp[n]))
-            # physical property
-            dist = phisi_m[num]
-            output[f"{cas[i]}, {cas[n]}"].append(dist)
-            num += 1
-    
-    return output
-
-def for_lookup_val(data):
-    # get ecfp
-    smiles = data.iloc[:,2]
-    ecfp = []
-    radius = 2
-    nBits = 2048
-    for i in range(len(smiles)):
-        mol = Chem.MolFromSmiles(smiles[i])
-        fp = AllChem.GetMorganFingerprintAsBitVect(mol, radius, nBits)
-        ecfp.append(fp)
-    
-    # scaling phisical property
-    logp = list(data.iloc[:,4])
-    tpsa = list(data.iloc[:,4])
-    logp_z = robust_z(logp) 
-    tpsa_z = robust_z(tpsa)
-    
-    phisi = []
-    for i in tqdm(range(len(logp_z))):
-        for n in range(len(logp_z)):
-            if i >= n:
-                continue
-            v_i = np.array([logp_z[i], tpsa_z[i]])
-            v_n = np.array([logp_z[n], tpsa_z[n]])
-            dist =  np.linalg.norm(v_i - v_n)
-            phisi.append(dist)
-    
-    max_phisi = max(phisi)
-
-    phisi_m = []
-    for i in range(len(phisi)):
-        phisi_m.append(phisi[i] / max_phisi)
-
-    cas = data.iloc[:,0]
-    
-    num = 0
-    output = dict()
-    for i in tqdm(range(len(data))):
-        for n in range(len(data)):
-            if i >= n:
-                continue
-            output[f"{cas[i]}, {cas[n]}"] = []
-            # structure
-            output[f"{cas[i]}, {cas[n]}"].append(DataStructs.TanimotoSimilarity(ecfp[i],ecfp[n]))
-            # physical property
-            dist = phisi_m[num]
-            output[f"{cas[i]}, {cas[n]}"].append(dist)
-            num += 1
-    
-    return output
+if __name__=='__main__': main()

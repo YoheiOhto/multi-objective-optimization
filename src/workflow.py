@@ -1,0 +1,63 @@
+"""Explicit, future-only entry points. Never invoked by rebuild.py."""
+import json
+from pathlib import Path
+import numpy as np
+from .core import digest,read,check,save
+from .study import search,partition,evaluate,paired,figure4_plan,representative
+
+def load_inputs(folder):
+    folder=Path(folder)
+    for item in read(folder/'manifest.tsv'):
+        check(digest(folder/item['file'])==item['sha256'],'changed input')
+    cfg=json.loads((folder/'settings.json').read_text())
+    rows=list(read(folder/'processed/master.tsv'))
+    for r in rows:
+        for k in ('ga','binary'):
+            check(r[k] in ('True','False'),'type')
+            r[k]=r[k]=='True'
+    index=list(read(folder/'lookup/index.tsv'))
+    expected=[r for r in rows if r['ga']]+[r for r in rows if r['role']=='expert' and r['inchikey'] and r.get('structure_eligible','True')=='True']
+    check([(str(i),r['id'],r['compound_id']) for i,r in enumerate(expected)]==
+          [(r['position'],r['id'],r['compound_id']) for r in index],'index')
+    m=[np.load(folder/'lookup'/(k+'.npy'),mmap_mode='r',allow_pickle=False) for k in ['similarity','distance']]
+    check(all(a.shape==(len(index),len(index)) for a in m),'shape')
+    y=np.array([float(r['response'] or 'nan') for r in index])
+    pool=[r for r in rows if r['ga']]
+    check(len({r['compound_id'] for r in pool})==len(pool),'duplicate GA structural unit')
+    return cfg,rows,index,(*m,y)
+
+def future_search(folder,out,k):
+    cfg,rows,index,matrices=load_inputs(folder)
+    check(cfg.get('method_approved') is True,'explicit method settings required')
+    check(len({r['compound_id'] for r in rows if r['ga']})==sum(r['ga'] for r in rows),'structure')
+    panels=search(matrices,sum(r['ga'] for r in rows),k,rows[0]['binary'],cfg,out)
+    save(out/'ids.tsv',index)
+    if cfg['representative_weights'] is not None:
+        ranked=representative(panels,cfg['representative_weights'])
+        figure4_plan(ranked,[r['id'] for r in index],out/'checkpoint.json',out/'representative.tsv')
+    return panels
+
+def future_evaluation(folder,ids,run,out,params):
+    import xgboost as xgb
+    cfg,rows,_,_=load_inputs(folder)
+    selected=[r for r in rows if r['id'] in ids]
+    check(len(selected)==len(ids),'invalid ids')
+    if not selected or any(r['value']=='' for r in selected):
+        return dict(status='unavailable',reason='missing_endpoint',value=None)
+    train,test=partition(rows,ids,cfg['design'])
+    binary=test[0]['binary']
+    y=np.array([float(r['value']) for r in train])
+    check(not binary or len(set(y))==2,'training classes')
+    out.mkdir(parents=True,exist_ok=False)
+    options=dict(params,random_state=cfg['seed'])
+    save(out/'assignment.tsv',[dict(id=r['id'],role=role) for role,group in [('train',train),('eval',test)] for r in group])
+    model=(xgb.XGBClassifier if binary else xgb.XGBRegressor)(**options)
+    model.fit(np.array([list(map(int,r['morgan'])) for r in train],dtype=np.uint8),y)
+    model.save_model(out/'model.json')
+    result=evaluate(model,test,run,out/'evaluation',binary)
+    (out/'summary.json').write_text(json.dumps(dict(result=result,params=options,run=run,input=digest(Path(folder)/'manifest.tsv')),allow_nan=False))
+    return result
+
+def figure5_input(distances,scores,count,seed,path):
+    from .inputs import paired_table
+    return paired_table(distances,scores,count,seed,path)
