@@ -49,14 +49,15 @@ def audit(folder,evidence):
         pool=[r for r in rows if r['role']=='pool']
         total+=len(rows)
         sizes=dict(original_pool=len(pool),panel=len(experts),
-                   standard=len(list(units(pool))),concordant=len(list(units(pool,include_concordant=True))),
+                   standard=len(list(units(rows))),concordant=len(list(units(rows,include_concordant=True))),
                    expert_overlap=sum(r['split']=='excluded_expert' for r in pool),
                    duplicate_hold=sum(r['status']=='E' for r in pool),
                    label_conflict=sum(r['decision']=='different_labels' for r in pool))
         for col,flag in [('structure','structure_eligible'),('descriptor','descriptor_eligible'),
                          ('overlap','overlap_check_eligible'),('continuous_db','quantitative_value_eligible'),
-                         ('binary_db','binary_label_eligible'),('source_verified','source_verified')]:
+                         ('binary_db','binary_label_eligible'),('source_verified','database_verified')]:
             sizes[col]=sum(e[flag] for e in experts)
+        check(not any(e['primary_source_verified'] for e in experts),'unexpected primary study claim')
         for k,v in sizes.items():
             expected=0 if (k.endswith('_db') or k=='source_verified') and not evidence else int(rec[k])
             check(v==expected,f'{t}/{k}: {v} vs {expected}')

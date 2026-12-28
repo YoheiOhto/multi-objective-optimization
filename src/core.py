@@ -91,7 +91,7 @@ def prepare(rows, cfg):
                 if sum(a['role']==r['role'] for a in g)>1:
                     reasons.append('duplicate_'+k)
         r['flags']=','.join(filter(None,[r['flags'],*reasons]))
-        r['value']='' if r['flags'] else r['original']
+        r['value']='' if r['flags'] else r.get('accepted',r['original'])
         if r['role']=='expert':
             r['split']='expert'
         elif ('cas' in cfg['exclude'] and r['cas_expert']) or ('structure' in cfg['exclude'] and r['canonical_expert']):
@@ -154,12 +154,16 @@ def lookup(rows, out, cfg):
     (out/'parameters.json').write_text(json.dumps(info,indent=2))
     return sim,dist,y
 
-def build(rows, cfg, out):
+def build(rows, cfg, out, *, expected=None):
     check(cfg['design'] in ('independent','complement') and cfg['block']>0,'config')
     check(cfg['normalization'] in ('candidate_max','robust_only'),'scale')
     check(set(cfg['exclude'])<=set(['cas','structure']),'exclusions')
     out.mkdir(parents=True,exist_ok=False)
     table=prepare(rows,cfg)
+    if expected is not None:
+        actual={r['id']:float(r['value']) for r in table if r['split'] in ('candidate','test')}
+        check(actual==expected,'release/lookup candidate ID or response mismatch')
+        check({r['id'] for r in table if r['split']=='test'}==set(cfg['held_out']),'test mismatch')
     exp=[r for r in table if r['role']=='expert']
     pool=[r for r in table if r['ga']]
     for name,sub in [('processed/master',table),('validation/validation',exp),('candidates/pool',pool),

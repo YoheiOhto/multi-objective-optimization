@@ -18,19 +18,26 @@ def matrices(folder,test,out,*,design,normalization,held_out,method_approved,can
     cfg=config()
     check(candidate_mode in ('standard','concordant'),'candidate mode')
     cfg.update(candidate_mode=candidate_mode,design=design,normalization=normalization,method_approved=True)
+    held_out=list(held_out)
     held=set(held_out)
+    check(len(held)==len(held_out),'duplicate test IDs')
     check(bool(held)==(design=='independent'),'test membership')
     rows=[]
     from .usage import permissions
     data=list(records(folder,test))
-    from .usage import units
+    from .usage import units,accepted_value
     extra=[u for u in units(data,include_concordant=True) if u['alternative']] if candidate_mode=='concordant' else []
+    active=list(units(data,include_concordant=candidate_mode=='concordant'))
+    expected={('unit/'+u['unit_id'] if u['alternative'] else u['measurement_ids'][0]):u['value'] for u in active}
     by_id={a['measurement_id']:a for a in data}
     absorbed={mid for u in extra for mid in u['measurement_ids']}
     for a in data:
         if a['measurement_id'] in absorbed: continue
         r=record(test,a['role'],int(a['old_row']),[a['old_cas'],a['original'],a['CanonicalSmiles']],{})
         r['operator']=a['operator']
+        value=accepted_value(a)
+        if value is not None:
+            r['accepted']=value
         check(r['id']==a['measurement_id'],'identifier')
         r['old_test']=r['id'] in held
         if r['old_test']: check(a['eligible']=='1','ineligible test')
@@ -50,7 +57,9 @@ def matrices(folder,test,out,*,design,normalization,held_out,method_approved,can
         r['old_test']=r['id'] in held
         rows.append(r)
     check(held<={r['id'] for r in rows},'unknown test IDs')
-    return build(rows,cfg,out)
+    cfg['input_manifest']=digest(folder/'manifest.tsv')
+    cfg['held_out']=sorted(held)
+    return build(rows,cfg,out,expected=expected)
 
 def toxcast_sources(test):
     if test=='0907': return ['ERa_ago','ERa_anta']
@@ -65,15 +74,13 @@ def paired_table(distances,scores,count,seed,path):
     from .study import paired
     import math
     rows=paired(distances,scores,len(scores),seed)
-    valid=[]
-    for row in rows:
-        if row['score'] is None:
-            check(row.get('reason'),'missing reason')
-            continue
-        check(math.isfinite(row['distance']) and math.isfinite(row['score']),'nonfinite')
-        valid.append(row)
+    from .analysis import numeric_points
+    valid=numeric_points(rows,'occurrences')
+    return write_points(valid,len(rows),count,seed,path)
+
+def write_points(valid,total,count,seed,path):
     check(valid and count>0,'no valid points')
     import random
     chosen=random.Random(seed).sample(valid,count) if len(valid)>count else valid
     save(path,[dict(r,members=json.dumps(r['members'])) for r in chosen])
-    return dict(input_rows=len(rows),missing=len(rows)-len(valid),selected=len(chosen),seed=seed,sha256=digest(path))
+    return dict(input_rows=total,missing=total-len(valid),selected=len(chosen),seed=seed,sha256=digest(path))

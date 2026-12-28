@@ -32,10 +32,14 @@ def labels(path,column):
         check(column in rows.fieldnames,'label column')
         return Counter(r[column] or 'missing' for r in rows)
 
-def scores(folder,ids):
+def scores(folder,ids,*,allow_subset=False):
     cfg,rows,index,matrices=load_inputs(folder)
+    experts={r['id'] for r in rows if r['role']=='expert'}
+    if experts.intersection(ids) and not allow_subset and not experts.issubset(ids):
+        return dict(status='unavailable',reason='incomplete_panel',requested=len(ids),panel_size=len(experts))
     positions={x['id']:int(x['position']) for x in index}
-    check(all(i in positions for i in ids),'Unavailable structure or descriptor. Check specimen identity and docs/release.md.')
+    if not all(i in positions for i in ids):
+        return dict(status='unavailable',reason='missing_structure_or_descriptor',missing=[i for i in ids if i not in positions])
     members=[positions[i] for i in ids]
     check(len(members)==len(set(members))>1,'members')
     check(len({index[i]['compound_id'] for i in members})==len(ids),'structure')
@@ -50,6 +54,19 @@ def make_arrays(rows):
     return (np.array([list(map(int,r['morgan'])) for r in rows],dtype=np.uint8),
             np.array([float(r['value']) for r in rows]))
 
+def folds_for(train,y,folds,scoring):
+    from sklearn.model_selection import GroupKFold
+    from sklearn.metrics import get_scorer
+    check(isinstance(scoring,str) and isinstance(folds,int) and folds>=2,'folds/scorer')
+    get_scorer(scoring)
+    groups=np.array([r['canonical'] for r in train])
+    check(np.isfinite(y).all() and len(set(groups))>=folds,'insufficient groups')
+    splits=list(GroupKFold(n_splits=folds).split(groups,y,groups))
+    for a,b in splits:
+        check(set(groups[a]).isdisjoint(groups[b]),'group leak')
+        if train[0]['binary']:check(len(set(y[a]))==len(set(y[b]))==2,'single class inner fold')
+    return splits
+
 def optuna_search(folder,ids,space,scoring,direction,folds,trials,seed,output,model_factory=None):
     import optuna
     from sklearn.model_selection import GroupKFold,cross_val_score
@@ -57,10 +74,9 @@ def optuna_search(folder,ids,space,scoring,direction,folds,trials,seed,output,mo
     cfg,rows,_,_=load_inputs(folder)
     train,_=partition(rows,ids,cfg['design'])
     x,y=make_arrays(train)
-    groups=[r['canonical'] for r in train]
-    splits=list(GroupKFold(n_splits=folds).split(x,y,groups))
-    if train[0]['binary']:
-        check(all(len(set(y[a]))==len(set(y[b]))==2 for a,b in splits),'single class inner fold')
+    splits=folds_for(train,y,folds,scoring)
+    check(direction=='maximize','sklearn scorers are higher-is-better; use neg_* for losses')
+    check(all(k not in ('random_state','n_jobs') and v[0] in ('float','int','categorical') for k,v in space.items()),'invalid space')
     factory=model_factory or (XGBClassifier if train[0]['binary'] else XGBRegressor)
     check(direction in ('minimize','maximize') and trials>0 and space,'search design')
     def objective(trial):
@@ -72,7 +88,7 @@ def optuna_search(folder,ids,space,scoring,direction,folds,trials,seed,output,mo
     study=optuna.create_study(direction=direction,sampler=optuna.samplers.TPESampler(seed=seed))
     study.optimize(objective,n_trials=trials,n_jobs=1)
     with Path(output).open('x') as f:
-        json.dump(dict(seed=seed,folds=folds,scoring=scoring,direction=direction,space=space,
+        json.dump(dict(run=Path(output).stem,seed=seed,folds=folds,scoring=scoring,direction=direction,space=space,
              train_ids=[r['id'] for r in train],evaluation_ids=list(ids),best=study.best_params,
              trials=[dict(number=t.number,value=t.value,params=t.params) for t in study.trials]),f,allow_nan=False)
     return study.best_params
@@ -85,26 +101,27 @@ def evaluate_generations(folder,history,test,run,params,out,factory=None):
     binary=rows[0]['binary']
     model=factory or (XGBClassifier if binary else XGBRegressor)
     out.mkdir(exist_ok=False,parents=True)
-    serial=iter(range(2**63-1))
-    def measure(ids):
+    def measure(ids,identity):
         train,target=partition(rows,ids,cfg['design'])
         x,y=make_arrays(train)
         if binary and len(set(y))!=2:return dict(score=None,reason='training_single_class')
         current=model(**dict(params,random_state=cfg['seed']))
         current.fit(x,y)
-        i=next(serial)
-        metrics=evaluate(current,target,f'{run}/{i}',out/str(i),binary)
+        metrics=evaluate(current,target,identity,out/identity,binary)
         return dict(score=metrics['auc' if binary else 'mse'],reason=metrics.get('reason',''))
-    generations(folder,history,test,run,measure,out/'scores.jsonl')
+    generations(folder,history,test,run,measure,out/'scores.jsonl',with_identity=True)
 
 def group_statistics(a,b,test):
     from scipy import stats
     x,y=[np.asarray(g,dtype=float) for g in [a,b]]
-    check(min(len(x),len(y))>=2 and np.isfinite(x).all() and np.isfinite(y).all(),'samples')
+    check(x.ndim==y.ndim==1 and np.isfinite(x).all() and np.isfinite(y).all(),'samples')
+    if min(len(x),len(y))<2 or (not np.ptp(x) and not np.ptp(y)):
+        return dict(test=test,status='unavailable',reason='insufficient_or_constant',statistic=None,p=None,cohens_d=None)
     sd=math.sqrt(((len(x)-1)*x.var(ddof=1)+(len(y)-1)*y.var(ddof=1))/(len(x)+len(y)-2))
     check(test in ('welch','mannwhitney'),'test')
     answer=stats.ttest_ind(x,y,equal_var=False) if test=='welch' else stats.mannwhitneyu(x,y,alternative='two-sided')
-    return dict(test=test,statistic=float(answer.statistic),p=float(answer.pvalue),
+    check(np.isfinite([answer.statistic,answer.pvalue]).all(),'undefined comparison')
+    return dict(test=test,status='ready',statistic=float(answer.statistic),p=float(answer.pvalue),
                 cohens_d=float((x.mean()-y.mean())/sd) if sd else None)
 
 def distributions(groups,dest,*,bins,unit,representative=None,objective=None):
@@ -135,6 +152,9 @@ def render_panel(path,folder,dest):
     plan,=read(path)
     ids=json.loads(plan['panel_D'])
     _,rows,_,_=load_inputs(folder)
+    from .study import fingerprint
+    check(plan['lookup_sha256']==digest(Path(folder)/'manifest.tsv') and
+          plan['binding']==fingerprint([plan['lookup_sha256'],ids,json.loads(plan['red_line_source'])]),'figure input mismatch')
     smiles={r['id']:r['smiles'] for r in rows}
     image=Draw.MolsToGridImage([Chem.MolFromSmiles(smiles[i]) for i in ids],legends=ids)
     with dest.open('xb') as f:image.save(f,format='PNG')

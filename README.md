@@ -1,4 +1,4 @@
-# Multi-objective optimization of reference compound lists for rigorous evaluation of predictive toxicity models
+# Exploring multi-objective trade-offs in reference compound selection for validation studies of toxicity assays
 
 [Journal of Cheminformatics, DOI 10.1186/s13321-026-01370-8](https://doi.org/10.1186/s13321-026-01370-8)
 
@@ -14,11 +14,12 @@ Use CPython 3.12.3 on Linux x86-64 in a clean environment at the repository root
 
 ```sh
 python -m pip install -r requirements.txt
+python -m pip install -r requirements-analysis.txt
 python verify.py
 
 ```
 
-The first Python command after installation uses synthetic records. Use a fresh checkout with LF line endings and a destination that does not yet exist. The archived input blobs in this branch match the linked baseline. Only use inputs you are authorized to process.
+The verification script uses synthetic records. For conversion alone install only requirements.txt and skip the optional analysis checks. Use a fresh checkout with LF line endings and a destination that does not yet exist. The archived input blobs in this branch match the linked baseline. Only use inputs you are authorized to process.
 
 ```sh
 python -m src.prep convert converted --baseline .

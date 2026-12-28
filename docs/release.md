@@ -21,9 +21,10 @@ The export command writes 13 local TSVs for each mode. To select the alternative
 |overlap_check_eligible|402|402|
 |binary_label_eligible|39|0|
 |quantitative_value_eligible|9|0|
-|source_verified|48|0|
+|database_verified|48|0|
+|primary_source_verified|0|0|
 
-These are expected counts from the internal review. source_verified includes a matching archived DB record. None of the 48 was certified against a primary publication and all measurement conditions. The 39 ToxCast calls are binary. The nine LD50 values are continuous. No eligible toxicity value exists for panels 0907, 1001 or 1002. A missing endpoint produces an unavailable status or a missing toxicity component. Do not impute zero or chance performance. src.usage.assessment requires an intact panel unless allow_subset=True is supplied.
+These are expected counts from the internal review. The legacy source_verified column of the count control file refers only to the archived B matches in this baseline. None of the 48 was certified against a primary publication and all measurement conditions. The 39 ToxCast calls are binary. The nine LD50 values are continuous. No eligible toxicity value exists for panels 0907, 1001 or 1002. A missing endpoint produces an unavailable status or a missing toxicity component. Do not impute zero or chance performance. src.usage.assessment requires an intact panel unless allow_subset=True is supplied.
 
 ## Column and process boundaries
 
@@ -40,7 +41,7 @@ The raw CAS field is kept in old_cas. Strip surrounding whitespace and validate 
 
 ## Integrity and compatibility
 
-Conversion writes counts.tsv before manifest.tsv. The manifest covers the four views for each of 13 assays and counts.tsv. Keep the printed manifest SHA-256 in a separate trusted record. To verify against that record, run:
+Conversion writes counts.tsv before manifest.tsv. The manifest covers the four views for each of 13 assays plus counts.tsv and provenance.json. Keep the printed manifest SHA-256 in a separate trusted record. To verify against that record, run:
 
 ```sh
 python -m src.prep verify converted --manifest-sha256 "$TRUSTED_SHA256"
@@ -62,3 +63,11 @@ Without a separately trusted value the manifest checks consistency only. It cann
 For expert endpoints follow DATA_AVAILABILITY.md. Obtain the matching ICE workbooks or archived ToxCast release, local validation tables and a checked seven-row source review. Verify identity, assay, dose units, censoring and endpoint definition before enabling evidence mode. Database linkage alone does not establish primary-study verification. Do not edit eligibility flags by hand.
 
 The public screen writes an empty representative column to match the evidence schema. An empty source_count means that no external record search was performed. A numeric zero means that a search returned no matching records. Older screening exports omitted representative and wrote a placeholder zero. They are not evidence of a failed source match.
+
+## Audit trail
+
+The inventory covers 52 tables, counts.tsv and provenance.json. It excludes itself. Keep all logs outside the export. Verification replays transformations from the repository baseline with pinned Git blob IDs. Keep that tree unchanged. Evidence verification also requires GA_EVIDENCE pointing to the same local sources. The Python, RDKit and NumPy versions and control hashes must match. A failed conversion has no usable completion guarantee. Verify before use.
+
+The archived duplicate counts have different denominators. Of 75,761 pool records, 2,943 repeat a canonical structure within the assay pool. For 832 pool records, the same structure has multiple original outcomes when expert measurements are included. Expert overlap takes priority for 59 records, including eight repeated structures and twenty outcome conflicts, four with both. Thus 2,935 are held, including 812 discordant records. The alternative 985 units preserve all 2,123 measurements. They are a sampling option only. Shared endpoints and structures do not prove identical specimens, conditions or units. Blank units remain unknown.
+
+The correlation workflow uses all valid joined occurrences for inference and a seeded subset for display. Select occurrences or reject repeated membership before sampling. Ties use SciPy ranks. Two observations can define a coefficient without a usable p-value. Positive class is 1 with threshold 0.5. Probability ROC and undefined single-class AUC are handled separately. Use maximize for scikit-learn scorers including negative error scorers. The candidate scale is for GA selection. Model tuning uses grouped training folds. No evaluation panel is used to fit a predictor transform.

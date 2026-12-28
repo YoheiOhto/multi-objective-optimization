@@ -14,7 +14,7 @@ def raw_ice(path,test,select):
     check(test in ('0701','0702','1001','1002'),'ICE endpoint')
     groups=defaultdict(list)
     for line,cas,fields in ice(Path(path),'G' if test.startswith('07') else 'F'):
-        if cas and fields and select(fields):
+        if cas and cas!='CASRN' and fields and select(fields):
             groups[cas].append(dict(measurement=f'{test}/{line}',fields=fields))
     return dict(groups)
 
@@ -56,30 +56,51 @@ def comparison(folder,k,count,seed):
         if len(panels)==count: return list(panels.values())
     raise ValueError('insufficient distinct panels')
 
-def generations(folder,history,test,run,evaluator,output):
+def generations(folder,history,test,run,evaluator,output,*,with_identity=False):
     """The callback accepts fixed IDs. No hidden training or resampling."""
-    _,rows,index,_=load_inputs(folder)
+    from .study import bind,fingerprint
+    cfg,rows,index,_=load_inputs(folder)
     check(all(r['test']==test for r in rows),'assay mismatch')
     source=digest(history)
     checkpoint=json.loads(Path(history).with_name('checkpoint.json').read_text())
+    expected=bind(cfg,Path(folder),index,test,checkpoint['config']['search_run'])
+    check(fingerprint(expected)==checkpoint['config_hash']==fingerprint(checkpoint['config']),'history input/settings mismatch')
     check(checkpoint['history_sha256']==source,'history checksum')
     check(checkpoint['config'].get('lookup_sha256')==digest(Path(folder)/'manifest.tsv'),
           'history requires its original verified lookup; use future_search')
     with open(history) as f, Path(output).open('x') as dest:
         for g,line in enumerate(f):
             block=json.loads(line)
+            check(block['config_hash']==checkpoint['config_hash'],'history configuration')
             check(block['generation']==g,'generation gap')
             for i,p in enumerate(block['selected']):
                 check(all(0<=j<len(index) and index[j]['split']=='candidate' for j in p['members']),'index')
                 ids=[index[j]['id'] for j in p['members']]
                 check(len(set(ids))==len(ids),'member collision')
-                result=evaluator(ids)
-                rec=dict(test=test,run=run,generation=g,position=i,members=ids,source=source,
+                identity=fingerprint([source,run,test,g,i,sorted(ids)])
+                result=evaluator(ids,identity) if with_identity else evaluator(ids)
+                rec=dict(test=test,run=run,generation=g,position=i,members=ids,source=source,occurrence_id=identity,config_hash=checkpoint["config_hash"],lookup_sha256=cfg["lookup_sha256"],
                          score=result['score'],reason=result.get('reason',''))
                 check(rec['score'] is not None or rec['reason'],'undefined score')
                 dest.write(json.dumps(rec,allow_nan=False)+'\n')
 
-def tune(folder,ids,folds,proposals,loss,seed):
+def history_distances(folder,history,test,run,distance_for,output):
+    """Use the same checked occurrence traversal for an explicitly supplied distance definition."""
+    def measure(ids):
+        value=float(distance_for(ids))
+        check(math.isfinite(value) and value>=0,'invalid distance')
+        return dict(score=value)
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as tmp:
+        path=Path(tmp)/'points.jsonl'
+        generations(folder,history,test,run,measure,path)
+        with path.open() as source,Path(output).open('x') as dest:
+            for line in source:
+                item=json.loads(line)
+                item['distance']=item.pop('score')
+                dest.write(json.dumps(item,allow_nan=False)+'\n')
+
+def tune(folder,ids,folds,proposals,loss,seed,output=None,run=None):
     """Finite, declared parameter grid and structure-disjoint inner folds."""
     from .study import partition
     from sklearn.model_selection import GridSearchCV,GroupKFold
@@ -88,20 +109,63 @@ def tune(folder,ids,folds,proposals,loss,seed):
     train,_=partition(rows,ids,cfg['design'])
     model=XGBClassifier if train[0]['binary'] else XGBRegressor
     x=np.asarray([list(map(int,r['morgan'])) for r in train],dtype=np.uint8)
+    from .research import folds_for
+    y=np.asarray([float(r['value']) for r in train])
+    splits=folds_for(train,y,folds,loss)
+    check(proposals and not any(k in ('random_state','n_jobs') for k in proposals),'invalid grid')
     cv=GridSearchCV(model(random_state=seed,n_jobs=1),proposals,scoring=loss,
-                    cv=GroupKFold(folds),refit=False,error_score='raise')
+                    cv=splits,refit=False,error_score='raise')
     cv.fit(x,[float(r['value']) for r in train],groups=[r['canonical'] for r in train])
+    check(np.isfinite(cv.cv_results_['mean_test_score']).all(),'invalid fold')
+    if output is not None:
+        with Path(output).open('x') as fh:
+            json.dump(dict(run=run or Path(output).stem,seed=seed,grid=proposals,scoring=loss,
+                      train_ids=[r['id'] for r in train],evaluation_ids=list(ids),
+                      folds=folds,best=cv.best_params_),fh,allow_nan=False)
     return cv.best_params_
+
+def numeric_points(points,duplicates):
+    check(duplicates in ('occurrences','reject'),'duplicate policy')
+    valid=[]
+    seen=set()
+    for r in points:
+        members=r.get('members')
+        if isinstance(members,str):members=json.loads(members)
+        if duplicates=='reject':
+            check(members and tuple(sorted(members)) not in seen,'missing or repeated membership')
+            seen.add(tuple(sorted(members)))
+        if r['score'] is None or r['score']=='' or r['distance'] is None or r['distance']=='':
+            check(bool(r.get('reason')),'missing reason')
+            continue
+        x,y=float(r['distance']),float(r['score'])
+        check(math.isfinite(x) and math.isfinite(y),'nonfinite point')
+        valid.append(dict(r,distance=x,score=y,members=members))
+    return valid
 
 def statistics(points,method,duplicates):
     from scipy import stats
-    check(duplicates in ('occurrences','reject'),'duplicate policy')
-    valid=[r for r in points if r['score'] is not None]
-    check(len(valid)>=2 and all(math.isfinite(float(r[k])) for r in valid for k in ['score','distance']),'values')
-    if duplicates=='reject':
-        check(len({tuple(sorted(json.loads(r['members']) if isinstance(r['members'],str) else r['members'])) for r in valid})==len(valid),'repeated membership')
-    func={'spearman':stats.spearmanr,'pearson':stats.pearsonr}[method]
-    return func([r['distance'] for r in valid],[r['score'] for r in valid])
+    check(method in ('spearman','pearson'),'method')
+    valid=numeric_points(points,duplicates)
+    n=len(valid)
+    if n<2:return dict(status='unavailable',reason='insufficient_pairs',n=n,statistic=None,p=None)
+    x,y=np.array([(r['distance'],r['score']) for r in valid],dtype=float).T
+    if not np.ptp(x) or not np.ptp(y):
+        return dict(status='unavailable',reason='constant',n=n,statistic=None,p=None)
+    result={'spearman':stats.spearmanr,'pearson':stats.pearsonr}[method](x,y)
+    check(np.isfinite(result.statistic),'undefined coefficient')
+    return dict(status='ready',n=n,statistic=float(result.statistic),
+                p=float(result.pvalue) if np.isfinite(result.pvalue) else None)
+
+def analyze_pairs(distances,scores,count,seed,output,image,method,duplicates):
+    from .study import paired
+    from .inputs import write_points
+    joined=paired(distances,scores,len(scores),seed)
+    valid=numeric_points(joined,duplicates)
+    result=statistics(valid,method,'occurrences')
+    if not valid:return dict(input_rows=len(joined),selected=0),result
+    info=write_points(valid,len(joined),count,seed,output)
+    plot_points(output,image,'scatter')
+    return info,result
 
 def plot_points(path,dest,kind):
     import matplotlib.pyplot as plt
@@ -120,5 +184,7 @@ def plot_points(path,dest,kind):
 def representative_line(path,axis,objective):
     row,=list(read(path))
     members=json.loads(row['panel_D'])
+    from .study import fingerprint
+    check(row['binding']==fingerprint([row['lookup_sha256'],members,json.loads(row['red_line_source'])]),'representative mismatch')
     axis.axvline(json.loads(row['red_line_source'])[objective],color='red',label=json.dumps(members))
     return members

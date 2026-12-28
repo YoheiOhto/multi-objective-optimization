@@ -19,7 +19,7 @@ def references(base,needed):
             def val(name): return d.get(columns.get(name),'').strip()
             crit=val('Critical Effect')
             y=val('Response') if kind=='07' else {'Yes':'1','No':'0'}.get(crit,'')
-            matches[kind,cas].append(dict(file=file,line=line,sample=val('DTXSID'),record=val('Study ID') or val('Record ID'),
+            matches[kind,cas].append(dict(file=file,line=line,sample=val('DTXSID'),record=val('Record ID'),study=val('Study ID'),material=val('Mixture'),formulation=val('Formulation ID'),
                 endpoint=val('Endpoint'),assay=val('Assay'),value=y,unit=val('Response Unit'),
                 modifier=val('Response Modifier'),species=val('Species'),route=val('Route'),
                 reference=val('Reference'),critical=crit))
@@ -27,10 +27,14 @@ def references(base,needed):
     with path.open(encoding='utf-8-sig',newline='') as stream:
         rows=csv.reader(stream,delimiter='\t')
         fields=next(rows)
+        check(set('casn aenm aeid spid m5id hitc dsstox_substance_id nconc conc_unit'.split())<=set(fields),'ToxCast schema')
+        endpoints={}
         ci,ai=fields.index('casn'),fields.index('aenm')
         for i,row in enumerate(rows,2):
             if not row or row[ci].strip() not in needed or 'TOX21' not in row[ai]:continue
+            check(len(row)==len(fields),'ToxCast row length')
             r=dict(zip(fields,row))
+            check(r['aeid'].isdigit() and endpoints.setdefault(r['aeid'],r['aenm'])==r['aenm'],'AEID mapping')
             for rec in ('ERa','ERb','AR'):
                 if '_'+rec+'_' not in row[ai]: continue
                 for direction,word in [('ago','Agonist'),('anta','Antagonist')]:
@@ -77,11 +81,22 @@ def classify(test,r,refs,linked):
     if test.startswith('09'):
         if test=='0907':return 'C','proxy_requires_author_confirmation'
         if any(not all(x.get(k) for k in ['record','sample','endpoint','dsstox','assay']) for x in refs):return 'C','missing_sample_metadata'
+        if any(x.get('direction') not in toxcast_sources(test) or not x['endpoint'].isdigit()
+               or not x.get('unit') or not (numeric(x.get('nconc')) or 0)>0 for x in refs):
+            return 'C','incomplete_exposure_or_endpoint'
         if len({x['dsstox'] for x in refs})!=1:return 'E','multiple_substances'
         if not vals<={0.,1.}:return 'F','nonbinary_call'
         return 'B','concordant_archived_toxcast_hit_calls'
     if test.startswith('07'):
-        if any(x['modifier'] or x['unit'].lower()!='mg/kg' or x['endpoint']!='LD50' or 'oral' not in x['assay'].lower() or not x['species'] for x in refs):return 'C','unverified_ld50_conditions'
+        for x in refs:
+            species=x['species'].strip().lower()
+            if (not species or not x.get('sample') or not x.get('record') or x['modifier']
+                or x['unit'].lower()!='mg/kg' or x['endpoint']!='LD50'
+                or x['assay'].strip().lower()!=species+' acute oral toxicity'
+                or x['route'].lower() not in ('','oral','gavage','oral gavage')
+                or x.get('formulation') or x.get('material')!='Chemical'):
+                return 'C','unverified_ld50_conditions'
+        if len({x['sample'] for x in refs})!=1:return 'E','multiple_materials'
         if len({(x['species'],x['assay']) for x in refs})!=1:return 'C','different_conditions'
         return 'B','archived_acute_oral_ld50'
     return 'C','dart_critical_effect_requires_endpoint_review'

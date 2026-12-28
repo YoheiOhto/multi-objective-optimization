@@ -30,15 +30,17 @@ def load_inputs(folder):
     m=[np.load(folder/'lookup'/(k+'.npy'),mmap_mode='r',allow_pickle=False) for k in ['similarity','distance']]
     check(all(a.shape==(len(index),len(index)) for a in m),'shape')
     y=np.array([float(r['response'] or 'nan') for r in index])
+    check(set(cfg.get('held_out',[r['id'] for r in rows if r['split']=='test']))=={r['id'] for r in rows if r['split']=='test'},'holdout mismatch')
     pool=[r for r in rows if r['ga']]
     check(len({r['compound_id'] for r in pool})==len(pool),'duplicate GA structural unit')
     return cfg,rows,index,(*m,y)
 
-def future_search(folder,out,k):
+def future_search(folder,out,k,run_id=None):
     cfg,rows,index,matrices=load_inputs(folder)
     check(cfg.get('method_approved') is True,'explicit method settings required')
     check(len({r['compound_id'] for r in rows if r['ga']})==sum(r['ga'] for r in rows),'structure')
-    cfg['lookup_sha256']=digest(Path(folder)/'manifest.tsv')
+    from .study import bind
+    bind(cfg,Path(folder),index,rows[0]['test'],run_id or Path(out).name)
     panels=search(matrices,sum(r['ga'] for r in rows),k,rows[0]['binary'],cfg,out)
     save(out/'ids.tsv',index)
     if cfg['representative_weights'] is not None:
@@ -49,6 +51,7 @@ def future_search(folder,out,k):
 def future_evaluation(folder,ids,run,out,params):
     import xgboost as xgb
     cfg,rows,_,_=load_inputs(folder)
+    check(len(ids)==len(set(ids)),'duplicate evaluation IDs')
     selected=[r for r in rows if r['id'] in ids]
     check(len(selected)==len(ids),'invalid ids')
     if not selected or any(r['value']=='' for r in selected):

@@ -33,7 +33,8 @@ def verify_optional(tmp):
     cfg=json.loads((ROOT/'configs/study.json').read_text())
     cfg.update(design='complement',population=4,generations=1)
     table,m=build(rows,cfg,tmp/'fixture')
-    cfg['lookup_sha256']=digest(tmp/'fixture/manifest.tsv')
+    from src.study import bind
+    bind(cfg,tmp/'fixture',list(read(tmp/'fixture'/'lookup/index.tsv')),'demo','mock')
     search(m,8,3,True,cfg,tmp/'panels')
     evaluate_generations(tmp/'fixture',tmp/'panels/history.jsonl','demo','mock',{},tmp/'generations',Fixed)
     assert len((tmp/'generations/scores.jsonl').read_text().splitlines())==8

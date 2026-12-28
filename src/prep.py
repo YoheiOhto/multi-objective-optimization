@@ -1,5 +1,6 @@
 """Offline rebuild. No search, prediction, training or plotting entry point."""
-import argparse,csv,json
+import argparse,csv,json,os,platform
+from importlib.metadata import version
 from collections import Counter,defaultdict
 from pathlib import Path
 from .core import ROOT,check,read,save,build,digest
@@ -19,10 +20,29 @@ def record(t,role,i,parts,review):
                 reason=extra.get('reason',''),source=extra.get('source',''),
                 reference_unit='mg/kg' if extra and t=='0702' else '')
 
-def reviews():
-    if not (ROOT/'configs/review.tsv').exists(): return {}
-    return {(r['test'],r['row']):r for r in read(ROOT/'configs/review.tsv')}
+TARGETS={
+    ('0701','64'):'source_review',('0701','69'):'sample_review',
+    ('0702','43'):'sample_review',('0702','44'):'lower_bound',
+    ('0702','49'):'sample_conditions_pending',('0702','50'):'lower_bound',
+    ('0902_ago','78'):'endpoint_pending'}
 
+def reviews():
+    path=ROOT/'configs/review.tsv'
+    if not path.exists(): return {}
+    rows=list(read(path))
+    idx={(r['test'],r['row']):r for r in rows}
+    check(len(rows)==len(idx) and set(idx)==set(TARGETS),'review IDs')
+    for (t,num),r in idx.items():
+        check(set(r)==set('test row cas reference operator pc10 pc50 reason source'.split()),'review columns')
+        legacy=list(lines(ROOT/'data/processed'/t/'validation_pubchem.tsv'))[int(num)-1]
+        check(r['cas']==legacy[0].strip() and r['reason']==TARGETS[t,num] and r['source'].strip(),'review provenance')
+        check(r['operator']==('>' if r['reason']=='lower_bound' else ''),'review operator')
+        if t.startswith('07'):
+            check(not r['pc10'] and not r['pc50'] and math.isfinite(float(r['reference']))
+                  and float(r['reference'])>0,'review value')
+            if r['operator']:check(float(r['reference'])==float(legacy[1]),'bound mismatch')
+        else:check(not r['reference'] and (r['pc10'],r['pc50'])==('P','N'),'PC thresholds')
+    return idx
 
 from .core import prepare,chemistry,lookup
 
@@ -63,15 +83,23 @@ def public_rows(rows,cfg):
             operator=x['operator'],unit=x['unit'],name=x['name'],source_status=x['source_status'],
             reference=x['reference'],reference_unit=x['reference_unit'],source=x['source'],
             pc10=x['pc10'],pc50=x['pc50'],old_cas=x['raw_cas'],old_row=x['row'],
+            corrected_value='',correction_id='',correction_source='',correction_reason='',
             legacy_xlogp=x['legacy_xlogp'],legacy_tpsa=x['legacy_tpsa'],
             fingerprint_overlap=int(x['morgan_expert']),split=x['split']))
     return result
+
+def provenance(tests,mode):
+    return dict(mode=mode,tests=tests,python=platform.python_version(),
+                packages={k:version(k) for k in ('rdkit','numpy')},
+                config={p:digest(ROOT/'configs'/p) for p in ('study.json','repair/baseline.tsv','repair/counts.tsv','repair/restrictions.tsv')},
+                inputs={r['path']:r['git_blob'] for r in read(ROOT/'configs/repair/baseline.tsv')},
+                review=digest(ROOT/'configs/review.tsv') if mode=='evidence' else None)
 
 def check_manifest(base,tests,expected=None):
     """Recompute the canonical inventory. Never follow paths from a manifest."""
     check(base.is_dir() and not base.is_symlink(),'invalid export root')
     check((base/'manifest.tsv').is_file(),'Legacy or incomplete export. Regenerate from authorized inputs.')
-    files={'counts.tsv'}
+    files={'counts.tsv','provenance.json'}
     for test in tests:
         files.update({
             f'data/processed/{test}/cas_sev_use.tsv',
@@ -94,6 +122,9 @@ def check_manifest(base,tests,expected=None):
         check(digest(manifest)==expected,'untrusted manifest digest')
     body='file\tsha256\n'+''.join(f'{p}\t{digest(base/p)}\n' for p in sorted(files))
     check(manifest.read_bytes()==body.encode(),'manifest format or SHA-256 mismatch')
+    meta=json.loads((base/'provenance.json').read_text())
+    check(meta['mode'] in ('screen','evidence'),'invalid mode')
+    check(meta==provenance(tests,meta['mode']),'settings or environment changed')
     counts=list(read(base/'counts.tsv'))
     check(len(counts)==len(tests),'count inventory')
     for rec,(t,(n,m)) in zip(counts,tests.items()):
@@ -108,20 +139,49 @@ def verify(base,t,sizes,tests=None):
         configured=json.loads((ROOT/'configs/study.json').read_text())['tests']
         tests=configured if configured.get(t)==sizes else {t:sizes}
     counts=check_manifest(base,tests)
+    replay(base,{t:sizes},tests)
     n=_verify_views(base,t,sizes)
     check(counts[t]==n,'eligible count mismatch')
     return n
 
 def verify_export(base,tests,expected=None):
     counts=check_manifest(base,tests,expected)
+    replay(base,tests,tests)
     for t,sizes in tests.items():
         check(_verify_views(base,t,sizes)==counts[t],'eligible count mismatch: '+t)
     if tests==json.loads((ROOT/'configs/study.json').read_text())['tests']:
         from .release import audit
-        evidence=any(r.get('source_count') not in (None,'','0')
-                     for t in tests for r in read(base/'data_validation_test_and_HTS'/t/'validation_data.tsv'))
-        audit(base,evidence)
+        audit(base,json.loads((base/'provenance.json').read_text())['mode']=='evidence')
     return counts
+
+def replay(folder,selected,tests,baseline=ROOT):
+    """Independently rebuild the expected records from pinned inputs, never from export fields."""
+    from .audit import annotate
+    from .release import check_baseline,screen
+    cfg=json.loads((ROOT/'configs/study.json').read_text())
+    full=tests==cfg['tests']
+    if not full and baseline==ROOT:
+        return  # small in-memory fixture, caller supplies the fixture root separately
+    if full:check_baseline(baseline)
+    use_evidence=json.loads((folder/'provenance.json').read_text())['mode']=='evidence'
+    review=reviews() if use_evidence else {}
+    if use_evidence:
+        from .adjudicate import references,adjudicate
+        check(review and os.environ.get('GA_EVIDENCE'),'set GA_EVIDENCE to the authorized evidence directory')
+        archive=Path(os.environ['GA_EVIDENCE'])
+        needed=set()
+        for t,sizes in selected.items():
+            for row in public_rows(snapshot(baseline,t,sizes,review),cfg):
+                if row['role']=='expert' or row['split']=='hold':needed.add(row['CAS'])
+        matches=references(archive,needed)
+    for t,sizes in selected.items():
+        expected=annotate(t,public_rows(snapshot(baseline,t,sizes,review),cfg),review)
+        if use_evidence:adjudicate(archive,t,expected,matches)
+        elif full:screen(expected,t)
+        actual=read(folder/'data_validation_test_and_HTS'/t/'all_data.tsv')
+        for a,b in zip(actual,expected,strict=True):
+            check(a=={k:str(v) if v is not None else '' for k,v in b.items()},
+                  'source or decision mismatch: '+b['measurement_id'])
 
 def _verify_views(base,t,sizes):
     folder=base/'data/processed'/t
@@ -138,6 +198,8 @@ def _verify_views(base,t,sizes):
     cas={r['CAS'] for r in experts}
     structures={r['canonical'] for r in experts}
     for i,r in enumerate(rows):
+        from .usage import accepted_value
+        accepted_value(r)
         role,num=('pool',i+1) if i<len(pool) else ('expert',i-len(pool)+1)
         check(r['measurement_id']==f'{t}/{role}/{num}' and r['role']==role and r['old_row']==str(num)
               and r['old_cas'].strip()==r['CAS'],'identity')
@@ -204,8 +266,9 @@ def convert(base,out,tests,evidence=None):
         from .release import audit
         audit(out,evidence is not None)
     save(out/'counts.tsv',summary)
+    (out/'provenance.json').write_text(json.dumps(provenance(tests,'evidence' if evidence is not None else 'screen'),sort_keys=True))
     save(out/'manifest.tsv',[dict(file=p.relative_to(out).as_posix(),sha256=digest(p))
-        for p in sorted(out.rglob('*.tsv'),key=lambda x:x.relative_to(out).as_posix())])
+        for p in sorted([*out.rglob('*.tsv'),out/'provenance.json'],key=lambda x:x.relative_to(out).as_posix())])
     check_manifest(out,tests)
 
 def main():

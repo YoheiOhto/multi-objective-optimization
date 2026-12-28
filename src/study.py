@@ -1,5 +1,5 @@
 """Opt-in future operations. No import-time I/O."""
-import math,random,json,itertools
+import hashlib,math,random,json,itertools
 import numpy as np
 from deap import base,tools
 from scipy.special import gammaln
@@ -33,7 +33,20 @@ def fitness(panel,matrices,binary):
 def front(pop):
     return tools.sortNondominated(pop,len(pop),first_front_only=True)[0]
 
+def fingerprint(obj):
+    return hashlib.sha256(json.dumps(obj,sort_keys=True,allow_nan=False,separators=(',',':')).encode()).hexdigest()
+
+def bind(cfg,folder,index,test,run):
+    check(isinstance(run,str) and run.strip(),'search run ID')
+    cfg.update(lookup_sha256=digest(folder/'manifest.tsv'),index_sha256=digest(folder/'lookup/index.tsv'),
+               candidate_ids=[r['id'] for r in index if r['split']=='candidate'],test=test,search_run=run)
+    return cfg
+
 def search(matrices,n,k,binary,cfg,out):
+    check(type(cfg['generations']) is int and cfg['generations']>=0 and type(cfg['population']) is int,'GA counts')
+    check(all(0<=cfg[k]<=1 for k in ['mutation','crossover']),'GA probability')
+    check(len(cfg['candidate_ids'])==n==len(set(cfg['candidate_ids'])),'candidate order')
+    config_hash=fingerprint(cfg)
     size=cfg['population']
     check(1<k<n and 2<=size<=math.comb(n,k) and n<=len(matrices[2]),'population')
     check(np.isfinite(matrices[2][:n]).all(),'Unavailable candidate responses. See DATA_AVAILABILITY.md.')
@@ -66,16 +79,16 @@ def search(matrices,n,k,binary,cfg,out):
             children=fill(pop)
             archive.update(children)
             pop=tools.selNSGA2(list(dict.fromkeys(pop+children)),size)
-            f.write(json.dumps(dict(generation=g,offspring=serial(children),selected=serial(pop),
+            f.write(json.dumps(dict(config_hash=config_hash,generation=g,offspring=serial(children),selected=serial(pop),
                                     random_state=rng.getstate()))+'\n')
             f.flush()
-    result=dict(config=cfg,final_front=serial(front(pop)),archive=serial(archive),
+    result=dict(config=cfg,config_hash=config_hash,final_front=serial(front(pop)),archive=serial(archive),
                 history_sha256=digest(out/'history.jsonl'))
     (out/'checkpoint.json').write_text(json.dumps(result))
     return front(pop)
 
 def representative(panels,weights):
-    check(weights is not None and len(weights)==3 and min(weights)>=0 and sum(weights)>0,'author weights required')
+    check(weights is not None and len(weights)==3 and np.asarray(weights).shape==(3,) and np.isfinite(weights).all() and min(weights)>=0 and sum(weights)>0,'author weights required')
     x=np.array([p.fitness.values for p in panels])*[-1,1,1]
     scores=rankdata(x,axis=0,method='average')@weights
     return sorted(zip(scores,panels),key=lambda z:(-z[0],tuple(z[1])))
@@ -90,20 +103,35 @@ def paired(distances,scores,count,seed):
     result=[]
     for key in sorted(s):
         check(all(k is not None and k!='' for k in key),'missing occurrence key')
+        for field in ('source','config_hash','lookup_sha256','occurrence_id'):
+            check(s[key].get(field) and s[key][field]==d[key].get(field),'missing or inconsistent '+field)
+        check(s[key]['occurrence_id']==fingerprint([s[key]['source'],*key,sorted(s[key]['members'])]),'wrong occurrence')
+        check(len(s[key]['members'])==len(set(s[key]['members']))>0,'duplicate member')
         check(sorted(d[key]['members'])==sorted(s[key]['members']),'members')
         result.append(s[key]|dict(distance=d[key]['distance']))
     return random.Random(seed).sample(result,count) if count<len(result) else result
 
 def partition(rows,ids,design):
+    check(len(set(ids))==len(ids) and len({r['id'] for r in rows})==len(rows),'duplicate ID')
     selected=[r for r in rows if r['id'] in ids]
+    check(all(math.isfinite(float(r['value'])) for r in selected if r['value']!=''),'nonfinite endpoint')
     check(len(selected)==len(ids)>0 and all(r['value']!='' for r in selected),'Unavailable selection or held response. See DATA_AVAILABILITY.md.')
     if design=='independent':
-        check(all(r['split']=='test' for r in selected),'not held out')
+        check(set(ids)=={r['id'] for r in rows if r['split']=='test'},'not the independent test set')
     else:
         check(design=='complement' and all(r['split'] in ('candidate','expert') for r in selected),'design')
     blocked={r['canonical'] for r in selected}
     train=[r for r in rows if r['ga'] and r['canonical'] not in blocked]
-    check(train,'empty train')
+    check(train and all(r['value']!='' and math.isfinite(float(r['value'])) for r in train),'empty or invalid train')
+    # Report collisions but do not drop stereoisomers or distinct measurements on this basis.
+    train_bits={r.get('morgan') for r in train if r.get('morgan')}
+    if any(r.get('morgan') in train_bits for r in selected):
+        import warnings
+        warnings.warn('Fingerprint collision across split; inspect chemical identity',RuntimeWarning)
+    def cases(group):
+        return {v for r in group for v in (json.loads(r['source_cas']) if r.get('source_cas') else [r['cas']]) if v}
+    check(cases(train).isdisjoint(cases(selected)),'CAS overlap')
+    check(not any(r['ga'] and r['split']!='candidate' for r in rows),'invalid training role')
     return train,selected
 
 def evaluate(model,rows,run,out,binary):
@@ -139,5 +167,10 @@ def evaluate(model,rows,run,out,binary):
 
 def figure4_plan(ranking,ids,input_path,out):
     score,p=ranking[0]
-    save(out,[dict(red_line_source=json.dumps(p.fitness.values),panel_D=json.dumps([ids[i] for i in p]),
+    cp=json.loads(input_path.read_text())
+    check(cp['config_hash']==fingerprint(cp['config']),'checkpoint config')
+    bound=cp['config']['candidate_ids']
+    check(list(ids[:len(bound)])==bound,'representative ID order')
+    check(any(r['members']==list(p) and np.allclose(r['fitness'],p.fitness.values,atol=0,rtol=0) for r in cp['final_front']),'not final front')
+    save(out,[dict(lookup_sha256=cp['config']['lookup_sha256'],binding=fingerprint([cp['config']['lookup_sha256'],[ids[i] for i in p],list(p.fitness.values)]),red_line_source=json.dumps(p.fitness.values),panel_D=json.dumps([ids[i] for i in p]),
                    score=score,source_sha256=digest(input_path))])

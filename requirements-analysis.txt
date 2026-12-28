@@ -1,4 +1,7 @@
 -r requirements.txt
+deap==1.4.2
+xgboost==2.1.4
+scipy==1.18.1
 scikit-learn==1.10.0
 umap-learn==0.6.1
 matplotlib==3.11.2

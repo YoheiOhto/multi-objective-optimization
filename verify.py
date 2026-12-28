@@ -54,7 +54,8 @@ def verify(path):
     a.fitness.values=(0,2,1)
     b.fitness.values=(1,1,0)
     assert front([b,a])==[a]
-    cfg['lookup_sha256']=digest(path/'demo/manifest.tsv')
+    from src.study import bind
+    bind(cfg,path/'demo',list(read(path/'demo'/'lookup/index.tsv')),'demo','mock')
     fronts=[search(m,len(train),2,True,cfg,path/name) for name in ['a','b']]
     assert digest(path/'a/history.jsonl')==digest(path/'b/history.jsonl')
     figure4_plan(representative(fronts[0],[1,1,1]),[r['id'] for r in train],path/'a/checkpoint.json',path/'figure_input.tsv')
@@ -62,6 +63,9 @@ def verify(path):
     assert evaluate(Mock(),test[:1],'ac',path/'single',True)['auc'] is None
     assert evaluate(Mock(),test,'ad',path/'continuous',False)==dict(mse=.5,rmse=math.sqrt(.5))
     d=[dict(run='a',test='demo',generation=i,position=0,members=[1,2],distance=i) for i in range(2)]
+    for row in d:
+        row.update(source='toy',config_hash='config',lookup_sha256='lookup',
+                   occurrence_id=fingerprint(['toy','a','demo',row['generation'],0,[1,2]]))
     s=[dict(r,score=r['generation']) for r in reversed(d)]
     assert all(r['distance']==r['score'] for r in paired(d,s,1,42))
     reject(lambda:paired(d,s[:1],1,42))
@@ -134,7 +138,65 @@ def verify(path):
         finally: extra.rename(Path(tmpdir)/'extra')
     assert verify_export(base,spec,pin)=={t:1}
     from src.release import screen
-    from src.usage import assessment
+    from src.analysis import generations
+    from src.usage import accepted_value, assessment, units
+    from src.prep import replay
+    from src.analysis import statistics
+    active=next(read(table_path))
+    assert accepted_value(active)==0
+    for mutation in [dict(original='1'),dict(severity='1'),dict(status='B',severity='1'),
+                     dict(corrected_value='1'),dict(eligible='0'),dict(flags='conflict_canonical'),
+                     dict(original='',severity='0')]:
+        reject(lambda:accepted_value(active|mutation))
+    for invalid in ['2','-1','inf','nan']:
+        reject(lambda:accepted_value(active|dict(original=invalid,severity=invalid)))
+    for invalid in ['-inf','nan']:
+        reject(lambda:accepted_value(active|dict(measurement_id='0701/pool/1',original=invalid,severity=invalid)))
+    held=active|dict(split='hold',quantitative_ready='0',status='E',severity='',eligible='1')
+    reject(lambda:list(units([held])))
+    pair=[base/prefix/'cas_sev_use.tsv',table_path]
+    for change in [dict(severity='1'),dict(original='1'),dict(original='1',severity='1'),
+                   dict(old_row='2'),dict(old_cas='74-84-0',CAS='74-84-0'),dict(CanonicalSmiles='CC')]:
+        backups={p:p.read_bytes() for p in pair+[manifest]}
+        try:
+            for p in pair:
+                items=list(read(p))
+                items[0].update(change)
+                with p.open('w',newline='') as fh:
+                    writer=csv.DictWriter(fh,fieldnames=list(items[0]),delimiter='\t')
+                    writer.writeheader()
+                    writer.writerows(items)
+            manifest.write_bytes(('file\tsha256\n'+''.join(r['file']+'\t'+digest(base/r['file'])+'\n' for r in read(manifest))).encode())
+            reject(lambda:replay(base,spec,spec,fixture))
+        finally:
+            for p,raw in backups.items():p.write_bytes(raw)
+    def corr(x,y,method='spearman'):
+        return statistics([dict(distance=a,score=b) for a,b in zip(x,y)],method,'occurrences')
+    assert corr(['1','2','10'],['1','2','3'])['statistic']==1
+    assert corr(['10','2','1'],['1','2','3'])['statistic']==-1
+    assert corr(['1e2','-2','-1'],['3','1','2'])['statistic']==1
+    assert math.isclose(corr([1,1,2],[1,1,2])['statistic'],1)
+    assert corr([1,1],[1,2])['reason']=='constant'
+    assert corr([1],[2])['statistic'] is None
+    for bad in ('','nan','inf'):reject(lambda:corr([bad,1],[1,2]))
+    for bad in ('seed','lookup_sha256','index_sha256','input_manifest'):
+        cp=path/'a/checkpoint.json'
+        before=cp.read_bytes()
+        try:
+            body=json.loads(before)
+            body['config'][bad]='different'
+            cp.write_text(json.dumps(body))
+            reject(lambda:generations(path/'demo',path/'a/history.jsonl','demo','mock',lambda ids:{},path/'invalid'))
+        finally:cp.write_bytes(before)
+    reject(lambda:generations(path/'demo',path/'a/history.jsonl','other','mock',lambda ids:{},path/'invalid'))
+    reject(lambda:partition(table,[test[0]['id']],'independent'))
+    reject(lambda:partition(table,[test[0]['id']]*2,'independent'))
+    reject(lambda:partition(table,['missing'],'complement'))
+    reject(lambda:representative([a],[float('inf'),1,1]))
+    for key,bad in [('mutation',1.1),('crossover',-1),('generations',1.5)]:
+        reject(lambda:search(m,4,2,True,cfg|{key:bad},path/'bad'))
+    for key,bad in [('position',4),('members',[1,3]),('source','other'),('lookup_sha256','other')]:
+        reject(lambda:paired(d,[s[0]|{key:bad},s[1]],1,42))
     example=[dict(measurement_id='0702/expert/44',role='expert',compound_id='demo')]
     screen(example,'0702')
     assert example[0]['representative']==example[0]['source_count']==''
